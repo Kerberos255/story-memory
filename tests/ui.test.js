@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountUI} from '../ui.js';
+import {describeTaskError} from '../pending-ui.js';
 import {freshMemory,defaultSettings,commitLeaf,normalizeDelta,messageFingerprint,userFingerprint,editGeneratedLeaf,deleteGeneratedLeaf,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,deriveState,addManual,correctEntity,clearEntityCorrection} from '../core.js';
 import {readFileSync} from 'node:fs';
 
@@ -17,6 +18,7 @@ class FakeElement{
         this.className=[...c].join(' ');return enabled;}
     };
   }
+  removeAttribute(key){delete this.attrs[key];}
   getAttribute(key){return this.attrs[key]??null;}
   closest(selector){
     if(selector.includes('[hidden]')&&this.hidden)return this;
@@ -67,6 +69,29 @@ function withUI(fn){
   if(result&&typeof result.then==='function')return result.finally(cleanup);
   cleanup();return result;
 }
+test('summary errors explain provider failure in plain language',()=>{
+  assert.equal(describeTaskError({code:'invalid_summary_json'}),'摘要返回格式不正确');
+  assert.match(describeTaskError({code:'context_length_exceeded'}),/上下文上限/);
+  assert.match(describeTaskError({code:'main_api_error'}),/主 API 生成失败/);
+  assert.equal(describeTaskError({code:'toString'}),'错误代码：toString');
+});
+
+test('restore hidden originals confirmation uses real paragraph breaks',()=>withUI(body=>{
+  const prevWindow=globalThis.window;
+  let seen='';
+  globalThis.window={confirm:text=>{seen=text;return false;}};
+  try{
+    const cfg=defaultSettings();cfg.summary.autoHide=false;
+    const ctx={chat:[{is_system:true,mes:'旧剧情',extra:{story_memory_hidden:true}}],chatMetadata:{},getCurrentChatId:()=> 'restore'};
+    const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,
+      queue:{busy:false,enqueueMissing(){},restoreAllHidden(){throw Error('user cancelled');}}});
+    view.open();
+    const restore=find(body.children[0].shadow,x=>x.tag==='button'&&x.textContent==='恢复已隐藏正文');
+    assert.ok(restore);restore.fire('click');
+    assert.match(seen,/吗？\n\n原文/);
+    assert.doesNotMatch(seen,/\\n/);
+  }finally{globalThis.window=prevWindow;}
+}));
 test('dark mode is default; sun and moon toggle persist without rebuilding form',()=>withUI((body,storage)=>{
   const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=>''};
   const api={context:()=>ctx,memory:freshMemory,settings:defaultSettings,queue:{busy:false,enqueueMissing(){}},onClose(){}};
@@ -118,6 +143,12 @@ test('API settings expose follow-main mode and group all advanced parameters',()
  const options=walk(dialog).filter(x=>x.tag==='option');
  assert.ok(options.some(x=>x.value==='main'&&x.textContent==='跟随主 API'));
  const select=find(dialog,x=>x.tag==='select');
+ const tip=find(dialog,x=>x.id==='sm-summary-api-main-tip');
+ assert.deepEqual(select.parent.children.slice(-2),[select,tip]);
+ assert.equal(select.getAttribute('aria-describedby'),tip.id);
+ select.value='custom';select.fire('change');
+ assert.equal(tip.hidden,true);
+ assert.equal(select.getAttribute('aria-describedby'),null);
  select.value='main';select.fire('change');
  assert.equal(find(dialog,x=>x.className==='sm-form-stack')?.hidden,true);
  const submit=find(dialog,x=>x.textContent==='保存设置'&&x.tag==='button');
@@ -873,6 +904,8 @@ test('summary limits use distinct names and auto summary has a real toggle inste
   const fieldByName=name=>labels.find(x=>walk(x).some(y=>y.className==='sm-field-label'&&y.textContent===name));
   const out=fieldByName('输出上限（可选）');
   assert.ok(out);
+  assert.equal(Boolean(out.hidden),false,'the active output cap stays visible when following main API');
+  assert.equal(Boolean(out.parent.hidden),false,'main mode must not hide the tuning grid');
   assert.ok(walk(out).some(x=>String(x.textContent||'').includes('留空')));
   const outInput=find(out,x=>x.tag==='input');
   assert.equal(outInput.value,'');outInput.value='4096';
@@ -1444,6 +1477,10 @@ test('processing console expands groups, retries individual floors and keeps ori
   const dialog=body.children[0].shadow.children[1];
   assert.ok(find(dialog,x=>x.attrs['data-testid']==='summary-progress'));
   assert.ok(walk(dialog).some(x=>x.textContent==='剧情时间线'));
+  assert.equal(find(dialog,x=>x.className==='sm-metrics'),undefined);
+  assert.ok(find(dialog,x=>x.textContent==='4 楼待处理'));
+  assert.ok(find(dialog,x=>x.textContent==='其中 1 楼失败'));
+  assert.ok(find(dialog,x=>x.textContent==='分层总结 0 段'));
   const retry=find(dialog,x=>x.tag==='button'&&x.textContent==='重新整理');
   assert.ok(retry);retry.fire('click');
   assert.deepEqual(enqueued,[[1]]);
@@ -1463,6 +1500,17 @@ test('processing console expands groups, retries individual floors and keeps ori
   const again=find(dialog,x=>x.className==='sm-progress-group-head'&&walk(x).some(t=>t.textContent==='需要关注'));
   assert.equal(again.attrs['aria-expanded'],'true');
   assert.ok(walk(dialog).some(x=>x.textContent==='剧情时间线'));
+  config.enabled=false;ui.refresh(true);
+  const offRetry=find(dialog,x=>x.tag==='button'&&x.textContent==='重新整理');
+  assert.equal(offRetry.disabled,true);
+  offRetry.fire('click');
+  assert.deepEqual(enqueued,[[1]]);
+  assert.ok(find(dialog,x=>x.textContent==='剧情记忆已停用'));
+  find(dialog,x=>x.className==='sm-progress-expand').fire('click');
+  const allFloors=walk(find(dialog,x=>x.className==='sm-progress-all')).filter(x=>x.className.includes('sm-progress-floor '));
+  assert.ok(allFloors.length);
+  assert.ok(allFloors.every(x=>x.disabled));
+  assert.equal(find(dialog,x=>x.className==='sm-progress-expand').disabled,undefined,'read-only browsing remains usable');
 }));
 
 test('injection preview shows actual token usage and explains excluded candidate counts',()=>withUI(async body=>{

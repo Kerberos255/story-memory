@@ -14,9 +14,11 @@ import {ensureStoryMemoryEntry} from './toolbar.js';
 let ui,queue,vectorIndexer,failureNotifier,lastChat='',settings;
 let lastIndexedRevisionKey='';
 let lastInjection={chatId:'',text:'',at:0};
+let installedInjectionScope=null;
 let lastGenerationInjection=null;
 let knownChatMessages=[];
 let injectionRevision=0;
+let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
 function getSettings(){
@@ -42,6 +44,7 @@ function saveSettings(next){
   delete settings.injection.retrieval;
   delete settings.injection.vector;
   ctx.extensionSettings[SETTINGS_KEY]=settings;ctx.saveSettingsDebounced?.();
+  if(!settings.enabled)queue?.cancel(false);
   if(vectorIndexer){
     vectorIndexer.cancel();
     lastIndexedRevisionKey='';
@@ -50,31 +53,42 @@ function saveSettings(next){
   inject();
   queue?.resume();
 }
-function inject(hits=[],historyHits=[],memory=null){
-  const revision=++injectionRevision,ctx=getContext();
+function inject(preserveCurrent=false){
+  const ctx=getContext();
   if(!ctx?.setExtensionPrompt)return;
   const chatId=ctx.getCurrentChatId?.()||'',cfg=getSettings();
-  // Never expose a previous chat's memory while an asynchronous token count runs.
+  const scope=ctx.chatMetadata;
+  // Only a queue refresh in the same chat can retain previously checked content.
+  // Settings, message edits and chat switches immediately invalidate old injection.
+  const preserve=preserveCurrent&&cfg.enabled&&chatId&&scope&&
+    chatId===lastInjection.chatId&&scope===installedInjectionScope;
+  const revision=++injectionRevision;
   // IN_CHAT=1, depth=10000 inserts at the start of trimmed chat history.
-  ctx.setExtensionPrompt('story_memory_injection_v1','',1,10000,false,0,null);
-  lastInjection={chatId,text:'',at:Date.now()};
+  if(!preserve){
+    ctx.setExtensionPrompt('story_memory_injection_v1','',1,10000,false,0,null);
+    lastInjection={chatId,text:'',at:Date.now()};
+    installedInjectionScope=scope;
+  }
   if(!cfg.enabled)return;
-  void injectionTextWithinBudget(memory||peekMemory(ctx),ctx.chat,cfg,hits,historyHits,
+  void injectionTextWithinBudget(peekMemory(ctx),ctx.chat,cfg,[],[],
     text=>countTokens(ctx,text),null,ctx.name1).then(text=>{
-    if(revision!==injectionRevision||chatId!==(getContext()?.getCurrentChatId?.()||''))return;
+    const live=getContext();
+    if(revision!==injectionRevision||chatId!==(live?.getCurrentChatId?.()||'')||scope!==live?.chatMetadata)return;
     ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
     lastInjection={chatId,text,at:Date.now()};
+    installedInjectionScope=scope;
   }).catch(()=>{/* A tokenizer failure must never inject an unchecked archive. */});
 }
-async function injectForGeneration(hits=[],historyHits=[],memory=null){
-  const ctx=getContext();if(!ctx?.setExtensionPrompt)return;
-  const revision=++injectionRevision,chatId=ctx.getCurrentChatId?.()||'';
-  const cfg=getSettings(),text=cfg.enabled?await injectionTextWithinBudget(
-    memory||peekMemory(ctx),ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),null,ctx.name1):'';
-  if(revision!==injectionRevision||chatId!==(getContext()?.getCurrentChatId?.()||''))return;
+async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent){
+  if(!ctx?.setExtensionPrompt||!isCurrent())return false;
+  const text=await injectionTextWithinBudget(
+    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),null,ctx.name1);
+  if(!isCurrent())return false;
   ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
-  lastInjection={chatId,text,at:Date.now()};
+  lastInjection={chatId:ctx.getCurrentChatId?.()||'',text,at:Date.now()};
+  installedInjectionScope=ctx.chatMetadata;
   lastGenerationInjection=lastInjection;
+  return true;
 }
 function scheduleVectorWhenChanged(force=false){
   const ctx=getContext();if(!ctx?.getCurrentChatId?.()||!vectorIndexer)return;
@@ -87,8 +101,28 @@ function scheduleVectorWhenChanged(force=false){
 }
 function afterQueueChanged(){
   scheduleVectorWhenChanged();
-  inject();ui?.refresh();refreshButtonStatus();
+  refreshQueueInjection();
+  ui?.refresh();refreshButtonStatus();
   if(!queue?.busy)notifyFailures();
+}
+// Task-only writes retain the memory revision. They update progress, not the prompt.
+let lastQueueInjection=null;
+function refreshQueueInjection(){
+  // The host reads the installed prompt after interceptors return.
+  // Keep the foreground write protected until the generation ends or stops.
+  if(generationInjectionRevision&&generationInjectionRevision===injectionRevision)return;
+  const ctx=getContext(),scope=ctx?.chatMetadata;
+  const chatId=ctx?.getCurrentChatId?.()||'',revision=peekMemory(ctx).revision;
+  const prev=lastQueueInjection;
+  if(!prev||prev.scope!==scope||prev.chatId!==chatId||prev.revision!==revision){
+    lastQueueInjection={scope,chatId,revision};
+    inject(true);
+  }
+}
+function releaseGenerationInjection(){
+  if(!generationInjectionRevision)return;
+  generationInjectionRevision=0;
+  refreshQueueInjection();
 }
 function afterMemoryChanged(){
   scheduleVectorWhenChanged(true);
@@ -182,37 +216,50 @@ async function onGeneration(){
   // Explicit manual backfills keep their own batch size.
   if(cfg.autoSummary)queue.enqueueAutomatic(5);
 }
+const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  if(['quiet','impersonate','continue'].includes(String(type||'').toLowerCase()))return;
+  if(skipsRecall(type))return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
-  const key=ctx.getCurrentChatId?.(),memory=peekMemory(ctx);
-  const latestUser=[...(ctx.chat||[])].reverse().find(x=>x?.is_user&&!x?.is_system);
-  const query=String(latestUser?.mes||'');
-  let vectors=[];
-  if(cfg.vector.enabled&&query.trim()){
-    // A slow embedding/rerank API must not stall the next story response.
-    // Keyword retrieval remains available when semantic recall times out.
-    vectors=await recallWithDeadline(signal=>recall(ctx,memory,cfg,query,signal));
+  const key=ctx.getCurrentChatId?.(),scope=ctx.chatMetadata,memory=peekMemory(ctx);
+  const revision=++injectionRevision;
+  generationInjectionRevision=revision;
+  const isCurrent=()=>{
+    const live=getContext();
+    return revision===injectionRevision&&revision===generationInjectionRevision&&
+      key===live?.getCurrentChatId?.()&&scope===live?.chatMetadata;
+  };
+  let installed=false;
+  try{
+    const latestUser=[...(ctx.chat||[])].reverse().find(x=>x?.is_user&&!x?.is_system);
+    const query=String(latestUser?.mes||'');
+    let vectors=[];
+    if(cfg.vector.enabled&&query.trim()){
+      // A slow embedding/rerank API must not stall the next story response.
+      // Keyword retrieval remains available when semantic recall times out.
+      vectors=await recallWithDeadline(signal=>recall(ctx,memory,cfg,query,signal));
+    }
+    if(!isCurrent())return;
+    const current=getContext();
+    if(latestUser&&!current?.chat?.includes(latestUser))return;
+    const activeMemory=current?.chatMetadata?.[META_KEY]===memory?memory:peekMemory(current);
+    let history=[];
+    if(cfg.retrieval?.enabled!==false){
+      try{
+        const found=selectHistory(current,activeMemory,query,vectors,cfg.retrieval.maxHits);
+        const limit=Math.max(0,Math.min(5,Number(cfg.retrieval?.maxSources??3)));
+        const sources=limit?historyEvidence(current,activeMemory,found,query,limit):[];
+        history=[...sources,...found.filter(row=>row.kind!=='floor'||
+          !sources.some(s=>s.key==='source:'+row.sourceIndex))
+          .map(row=>({key:row.key,text:'['+
+            (row.kind==='floor'?'#'+row.sourceIndex:row.kind==='entity'?'当前实体':
+              row.kind==='manual'?'人工记忆':'历史摘要')+'] '+row.summary}))];
+      }catch{/* Damaged indexes must not affect roleplay. */}
+    }
+    installed=await injectForGeneration(current,cfg,cfg.retrieval?.enabled!==false?[]:vectors,history,activeMemory,isCurrent);
+  }finally{
+    if(!installed&&generationInjectionRevision===revision)releaseGenerationInjection();
   }
-  if(key!==getContext()?.getCurrentChatId?.())return;
-  const current=getContext();
-  if(latestUser&&!current?.chat?.includes(latestUser))return;
-  const activeMemory=current?.chatMetadata?.[META_KEY]===memory?memory:peekMemory(current);
-  let history=[];
-  if(cfg.retrieval?.enabled!==false){
-    try{
-      const found=selectHistory(current,activeMemory,query,vectors,cfg.retrieval.maxHits);
-      const limit=Math.max(0,Math.min(5,Number(cfg.retrieval?.maxSources??3)));
-      const sources=limit?historyEvidence(current,activeMemory,found,query,limit):[];
-      history=[...sources,...found.filter(row=>row.kind!=='floor'||
-        !sources.some(s=>s.key==='source:'+row.sourceIndex))
-        .map(row=>({key:row.key,text:'['+
-          (row.kind==='floor'?'#'+row.sourceIndex:row.kind==='entity'?'当前实体':
-            row.kind==='manual'?'人工记忆':'历史摘要')+'] '+row.summary}))];
-    }catch{/* Damaged indexes must not affect roleplay. */}
-  }
-  await injectForGeneration(cfg.retrieval?.enabled!==false?[]:vectors,history,activeMemory);
 }
 // Extension lifecycle hooks: allow the host manager, but protect active work.
 function refreshBlockReason(){
@@ -231,21 +278,25 @@ export function storyMemoryOnUpdate(){
 globalThis.storyMemoryGenerationInterceptor=generateInterceptor;
 function notifyFailures(){
   const ctx=getContext();
-  if(ctx&&!queue?.busy)failureNotifier?.notify(ctx,peekMemory(ctx),globalThis.toastr);
+  if(ctx&&!queue?.busy&&!queue?.chapterRetryBusy)failureNotifier?.notify(ctx,peekMemory(ctx),globalThis.toastr);
 }
 function refreshButtonStatus(){
   const entry=typeof document==='undefined'?null:document.getElementById('story-memory-open');
   if(!entry)return;
   const ctx=getContext();
-  const failed=actionableSummaryFailures(ctx,peekMemory(ctx)).length;
-  const label=queue?.busy?'✦ 剧情记忆 · 整理中':failed?'✦ 剧情记忆 · '+failed+' 项失败':'✦ 剧情记忆';
-  const title=failed&&!queue?.busy?'有整理失败的楼层，点击查看':'打开剧情记忆';
+  const busy=queue?.busy||queue?.chapterRetryBusy;
+  const failed=busy?0:actionableSummaryFailures(ctx,peekMemory(ctx)).length;
+  const label=busy?'✦ 剧情记忆 · 整理中':failed?'✦ 剧情记忆 · '+failed+' 项失败':'✦ 剧情记忆';
+  const title=failed?'有整理失败的楼层，点击查看':'打开剧情记忆';
   if(entry.textContent!==label)entry.textContent=label;
   if(entry.title!==title)entry.title=title;
 }
+let mountedEntry=null,mountedHolder=null;
 function ensureButton(){
   const entry=ensureStoryMemoryEntry(document,()=>ui?.open());
-  if(entry)refreshButtonStatus();
+  const holder=entry?.parentElement;
+  if(entry&&(entry!==mountedEntry||holder!==mountedHolder))refreshButtonStatus();
+  mountedEntry=entry;mountedHolder=holder;
 }
 function init(){
   const ctx=getContext();
@@ -276,9 +327,14 @@ function init(){
   };
   ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED,onChatChanged);
   ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED,()=>{
+    releaseGenerationInjection();
     rememberChatMessages();
     // Short delay lets the host finish persisting the final AI message.
     setTimeout(()=>void onGeneration(),500);
+  });
+  if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,releaseGenerationInjection);
+  if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,(type,_options,dryRun)=>{
+    if(!dryRun&&String(type||'').toLowerCase()!=='quiet')releaseGenerationInjection();
   });
   for(const name of ['MESSAGE_SENT','MESSAGE_RECEIVED']){
     if(ctx.eventTypes[name])ctx.eventSource.on(ctx.eventTypes[name],rememberChatMessages);

@@ -487,11 +487,12 @@ export function mountUI(api){
   function renderSummary(){
     const ctx=api.context(),mem=api.memory(),cfg=api.settings();
     const status=pendingGroups(mem,ctx?.chat||[],cfg);
-    const action=button(api.queue.busy?'正在整理':'批量补摘',()=>api.queue.enqueueMissing(80),'sm-btn sm-btn-primary');
-    action.disabled=Boolean(api.queue.busy);
+    const busy=Boolean(api.queue.busy||api.queue.chapterRetryBusy);
+    const action=button(busy?'正在整理':'批量补摘',()=>api.queue.enqueueMissing(80),'sm-btn sm-btn-primary');
+    action.disabled=busy||!cfg.enabled;
     title('剧情摘要','时间线、章节与重要事件',action);
     const chapters=validChapters(mem,ctx?.chat||[]);
-    const fullyDone=status.complete>0&&!status.pending.length&&!api.queue.busy&&!mem.chapterError;
+    const fullyDone=status.complete>0&&!status.pending.length&&!busy&&!mem.chapterError;
     const compact=fullyDone&&!showCompletedMetrics;
     if(compact){
       const strip=el('div','sm-status-strip');
@@ -501,7 +502,7 @@ export function mountUI(api){
         showCompletedMetrics=true;render();
       },'sm-btn sm-btn-sm'));
       body.append(strip);
-    }else{
+    }else if(!status.pending.length){
       const metrics=el('div','sm-metrics');
       for(const [count,label] of [[status.complete,'已摘要'],[status.groups.ready.length,'可自动整理'],
         [status.groups.delay.length,'延迟中'],[chapters.length,'已压缩']]){
@@ -522,7 +523,7 @@ export function mountUI(api){
           render();showNotice(ok?'分层压缩已重新检查':'分层压缩仍未完成，请查看错误原因');
         }catch(e){retry.disabled=false;retry.textContent='重试分层压缩';showNotice(e.message||'重试失败');}
       },'sm-btn sm-btn-sm');
-      retry.disabled=Boolean(api.queue.busy);
+      retry.disabled=busy||!cfg.enabled;
       alert.append(reason,retry);body.append(alert);
     }
     const hidden=(ctx?.chat||[]).filter(msg=>msg?.is_system&&msg.extra?.story_memory_hidden).length;
@@ -530,7 +531,7 @@ export function mountUI(api){
       const bar=el('div','sm-hidden-restore');
       const explanation=el('p','sm-help','有 '+hidden+' 条原文曾被自动隐藏。恢复只改变聊天中的隐藏标记，不删除摘要。');
       const restore=button('恢复已隐藏正文',async()=>{
-        if(!window.confirm('确定恢复 '+hidden+' 条已隐藏的原文吗？\\n\\n原文将重新参与酒馆上下文计算，长篇聊天可能增加 Token 占用。'))return;
+        if(!window.confirm('确定恢复 '+hidden+' 条已隐藏的原文吗？\n\n原文将重新参与酒馆上下文计算，长篇聊天可能增加 Token 占用。'))return;
         restore.disabled=true;restore.textContent='正在恢复…';
         try{
           const count=await api.queue.restoreAllHidden();
@@ -542,7 +543,7 @@ export function mountUI(api){
     if(!compact){
       body.append(createPendingPanel({
         memory:mem,chat:ctx?.chat||[],config:cfg,queue:api.queue,state:pendingView,
-        summary:status,rerender:render,notice:showNotice
+        summary:status,chapterCount:chapters.length,rerender:render,notice:showNotice
       }));
       if(fullyDone)body.append(button('收起进度',()=>{
         showCompletedMetrics=false;render();
@@ -605,14 +606,20 @@ export function mountUI(api){
       const panel=el('div','sm-pending-box'),heading=el('div','sm-pending-heading');
       heading.append(el('strong','','已删除／跳过的摘要'),el('span','sm-pending-count',skipped.length+' 楼'));
       const row=el('div','sm-pills');
-      for(const i of skipped)row.append(button('#'+i+' · 重新摘要',()=>{
-        try{api.resumeLeaf(i);api.queue.enqueue([i]);showNotice('已重新加入摘要队列');}
-        catch(e){showNotice(e.message||'恢复失败');}
-      },'sm-pill'));
+      for(const i of skipped){
+        const retry=button('#'+i+' · 重新摘要',()=>{
+          if(!api.settings().enabled)return;
+          try{api.resumeLeaf(i);api.queue.enqueue([i]);showNotice('已重新加入摘要队列');}
+          catch(e){showNotice(e.message||'恢复失败');}
+        },'sm-pill');
+        retry.disabled=!cfg.enabled;
+        if(retry.disabled)retry.title='请先启用剧情记忆';
+        row.append(retry);
+      }
       panel.append(heading,row);body.append(panel);
     }
     manualList('summaries',mem.manual.summaries);
-    if(!state.timeline.length&&!mem.manual.summaries.length)emptyState('book','还没有剧情摘要','可以先添加记忆，或配置副 API 后整理楼层。');
+    if(!state.timeline.length&&!mem.manual.summaries.length)emptyState('book','还没有剧情摘要','有可整理的剧情楼层后，可以点「批量补摘」，也可以手动添加记忆。');
     manualInput('summaries');
   }
   function disclosureHeading(label){
@@ -921,14 +928,16 @@ export function mountUI(api){
     const enabled=switchRow('启用剧情记忆',cfg.enabled,'控制剧情整理、记忆检索和发送');
     main.append(enabled.wrapper);box.append(main);
 
-    const modeWrap=el('label','sm-field'),modeLabel=el('span','sm-field-label','摘要使用的 API');
+    const modeWrap=el('div','sm-field'),modeLabel=el('label','sm-field-label','摘要使用的 API');
     const mode=el('select','sm-input sm-select');
     for(const [value,caption] of [['main','跟随主 API'],['custom','独立副 API']]){
       const option=el('option','',caption);option.value=value;mode.append(option);
     }
     mode.value=cfg.api.mode==='custom'?'custom':'main';
-    modeWrap.append(modeLabel,mode);
-    const modeTip=el('p','sm-help','使用酒馆当前连接、模型及思考设置生成摘要。');
+    mode.id='sm-summary-api-mode';modeLabel.htmlFor=mode.id;
+    const modeTip=el('span','sm-help','摘要所需的剧情片段由酒馆发送给当前主 API。');
+    modeTip.id='sm-summary-api-main-tip';
+    modeWrap.append(modeLabel,mode,modeTip);
     const apiUrl=field('API 地址',cfg.api.url,'url');
     const apiKey=field('API 密钥',cfg.api.key||'','password');
     apiKey.input.autocomplete='new-password';
@@ -977,9 +986,7 @@ export function mountUI(api){
     const tuning=grid(temp.wrapper,thinkingWrap,max.wrapper);
     tuning.className+=' sm-api-tuning-grid';
     const customFields=el('div','sm-form-stack');
-    customFields.append(apiUrl.wrapper,apiKey.wrapper,modelWrap,tuning);
-    const updateMode=()=>{const custom=mode.value==='custom';customFields.hidden=!custom;modeTip.hidden=custom;};
-    mode.addEventListener('change',updateMode);updateMode();
+    customFields.append(apiUrl.wrapper,apiKey.wrapper,modelWrap);
 
     const extra=el('details','sm-advanced sm-extra');
     const extraHead=el('summary','sm-advanced-title'),extraLabel=el('span','','附加参数');
@@ -1000,9 +1007,17 @@ export function mountUI(api){
     }
     extra.append(extraHead,extraContent);
 
-    customFields.append(extra);
+    const updateMode=()=>{
+      const custom=mode.value==='custom';
+      customFields.hidden=!custom;modeTip.hidden=custom;extra.hidden=!custom;
+      if(custom)mode.removeAttribute('aria-describedby');
+      else mode.setAttribute('aria-describedby',modeTip.id);
+      temp.wrapper.hidden=!custom;thinkingWrap.hidden=!custom;
+      tuning.classList.toggle('sm-api-tuning-main',!custom);
+    };
+    mode.addEventListener('change',updateMode);updateMode();
     box.append(accordion('api','摘要 API','选择跟随主 API，或配置独立摘要模型',[
-      modeWrap,modeTip,customFields
+      modeWrap,customFields,tuning,extra
     ]));
 
     const auto=switchRow('自动摘要',cfg.autoSummary,'按延迟楼层自动整理剧情');

@@ -81,7 +81,7 @@ export class SummaryQueue{
           return task?.status==='cooldown'&&Number(task.nextRetryAt)<=Date.now();})
         .slice(0,5);
       if(dueItems.length)this.enqueue(dueItems,true);
-      if(!this.busy)this.armRetry();
+      if(!this.busy&&!this.chapterRetryBusy)this.armRetry();
     },Math.min(2147483647,Math.max(50,due-Date.now())));
     this.retryTimer.unref?.(); // Do not keep Node test runners alive.
   }
@@ -183,7 +183,7 @@ export class SummaryQueue{
     try{return await this.hiding;}finally{this.hiding=null;}
   }
   async drain(){
-    if(this.busy)return;
+    if(this.busy||this.chapterRetryBusy||!this.getSettings().enabled)return;
     this.busy=true;
     try{
       while(this.jobs.length){
@@ -259,9 +259,11 @@ export class SummaryQueue{
     }
   }
   async retryChapters(){
+    if(!this.getSettings().enabled)throw Error('请先启用剧情记忆');
     if(this.busy||this.chapterRetryBusy)throw Error('正在整理楼层，请稍后重试分层压缩');
     const key=this.currentKey(),ctx=this.getContext();
     if(!ctx||!key)throw Error('请先打开聊天');
+    if(this.chatKey!==key)this.cancel(false);
     this.chapterRetryBusy=true;
     try{
       const memory=readMemory(ctx);
@@ -271,15 +273,19 @@ export class SummaryQueue{
       await this.maybeChapter(key);
       const current=this.getContext();
       return this.currentKey()===key&&Boolean(current)&&!peekMemory(current).chapterError;
-    }finally{this.chapterRetryBusy=false;}
+    }finally{
+      this.chapterRetryBusy=false;this.abort=null;
+      if(this.jobs.length)void this.drain();
+      else{this.armRetry();this.onChange?.();}
+    }
   }
   async maybeChapter(key){
     const ctx=this.getContext(),cfg=this.getSettings();
-    if(!ctx||key!==this.currentKey())return;
+    if(!ctx||!cfg.enabled||key!==this.currentKey())return;
     let memory=peekMemory(ctx);
     if((memory.chapterPauseUntil||0)>Date.now())return;
     for(let count=0;count<5;count++){
-      if(key!==this.currentKey())return;
+      if(!this.getSettings().enabled||key!==this.currentKey())return;
       const current=this.getContext();
       const plan=nextCompression(peekMemory(current),current.chat,cfg);
       if(!plan)return;

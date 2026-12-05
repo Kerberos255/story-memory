@@ -16,6 +16,41 @@ async function idle(queue){
  for(let i=0;i<100;i++){if(!queue.busy&&!queue.jobs.length)return;await new Promise(r=>setTimeout(r,10));}
  throw Error('summary queue not idle');
 }
+test('floor jobs wait while manual chapter retry owns cancellation and drain afterward',async()=>{
+ const f=fixture(),q=new SummaryQueue(()=>f.ctx,()=>f.settings,()=>{});
+ q.chatKey=q.currentKey();
+ let release;
+ const order=[],chapterController=new AbortController();
+ q.maybeChapter=async()=>{
+   q.abort=chapterController;order.push('chapter');
+   await new Promise(resolve=>{release=resolve;});
+   order.push('chapter done');
+ };
+ q.summarize=async job=>{order.push('floor '+job.index);};
+ const retry=q.retryChapters();
+ q.enqueue([1]);
+ assert.deepEqual(order,['chapter']);
+ assert.equal(q.abort,chapterController);
+ assert.equal(q.jobs.length,1);
+ release();
+ assert.equal(await retry,true);
+ await idle(q);
+ assert.deepEqual(order,['chapter','chapter done','floor 1']);
+ assert.equal(q.abort,null);
+});
+test('disabled extension cannot start manual chapter retry or queued work',async()=>{
+ const f=fixture(),q=new SummaryQueue(()=>f.ctx,()=>f.settings,()=>{});
+ f.settings.enabled=false;
+ let chapterCalls=0,floorCalls=0;
+ q.maybeChapter=async()=>{chapterCalls++;};
+ q.summarize=async()=>{floorCalls++;};
+ q.enqueue([1]);
+ await assert.rejects(q.retryChapters(),/请先启用剧情记忆/);
+ await q.drain();
+ assert.equal(q.jobs.length,0);
+ assert.equal(chapterCalls,0);
+ assert.equal(floorCalls,0);
+});
 test('queue commits a validated summary and reprocessing does nothing',async()=>{
  const f=fixture(),oldFetch=globalThis.fetch;let calls=0;
  globalThis.fetch=async()=>{calls++;return{ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({summary:'角色取得钥匙',items:[{op:'add',name:'钥匙',quantity:1}]})}}]})};};

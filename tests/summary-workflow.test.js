@@ -182,3 +182,31 @@ test('completed source chunks can resume safely without persisting partial leaf 
     null,{resume:checkpoint});
   assert.ok(calls>oldCount,'changing model invalidates the checkpoint');
 });
+
+test('checkpoint keeps completed parts after a later floor but invalidates when actual prior prompt changes',async()=>{
+  const long='开场。'+('长篇剧情。'.repeat(4600))+'收尾。';
+  const chat=['先前的剧情。',long,'之后的剧情。'].map(mes=>({mes,is_user:false}));
+  const sourceCalls=[];
+  const settings=defaultSettings(),ctx={chat};
+  let rejectSecond=true,checkpoint;
+  ctx.generateRaw=async({prompt})=>{
+    if(prompt[0].content.includes('同一楼层按时间顺序提取'))return '{"summary":"合并结果"}';
+    const part=Number(prompt[1].content.match(/本楼层原文 (\d+)\//)?.[1]);
+    sourceCalls.push(part);
+    if(part===2&&rejectSecond)throw Object.assign(Error('503'),{status:503});
+    return '{"summary":"片段结果"}';
+  };
+  const memory=freshMemory();
+  await assert.rejects(summarizeFloor(1,ctx,memory,settings,null,{onCheckpoint:part=>{checkpoint=part;}}),
+    e=>e instanceof ApiFault&&e.status===503);
+  assert.deepEqual(sourceCalls,[1,2]);
+  const leaf=(index,summary,snapshot)=>commitLeaf(snapshot,index,messageFingerprint(chat[index]),{summary},userFingerprint(chat,index));
+  const later=leaf(2,'后续已完成的摘要',memory);
+  rejectSecond=false;
+  sourceCalls.length=0;
+  await summarizeFloor(1,ctx,later,settings,null,{resume:checkpoint});
+  assert.equal(sourceCalls[0],2,'later floor did not change the prefix');
+  sourceCalls.length=0;
+  await summarizeFloor(1,ctx,leaf(0,'改过的早期线索',later),settings,null,{resume:checkpoint});
+  assert.equal(sourceCalls[0],1,'updated prior prompt must not reuse stale parts');
+});

@@ -93,11 +93,11 @@ async function combineNarratives(sections,settings,ctx,signal){
 /** A floor is committed only after every piece and its merge have succeeded. */
 export async function summarizeFloor(index,ctx,memory,settings,signal,options={}){
   const source=floorSource(ctx.chat,index);
+  const [system,prefix]=buildSummaryMessages(index,ctx.chat,memory,settings,'');
   // The checkpoint contains only completed normalized parts and source offsets.
-  // Both source and prompt/config changes invalidate it; partial data is never a leaf.
+  // Hash the actual prompt prefix: unrelated later floors need not invalidate it.
   const signature=hashText(source)+':'+source.length+':'+hashText(JSON.stringify({
-    api:settings.api,prompts:settings.prompts,extraction:settings.extraction,
-    revision:memory.revision
+    api:settings.api,extraction:settings.extraction,system:system.content,prefix:prefix.content
   }));
   let chunks=splitSource(source),results=[];
   const saved=options.resume;
@@ -126,7 +126,7 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
     const part=chunks.length===1?chunks[i]:
       '【本楼层原文 '+(i+1)+'/'+chunks.length+'，按顺序处理此段】\n'+bridge+previous+chunks[i];
     try{
-      const messages=buildSummaryMessages(index,ctx.chat,memory,settings,part);
+      const messages=[{...system},{...prefix,content:prefix.content+part}];
       const raw=await requestChat(settings.api,messages,ctx,signal);
       let parsed;
       try{parsed=parseL0Response(raw,settings);}

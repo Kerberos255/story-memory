@@ -100,7 +100,7 @@ export function mainApiError(error){
   const status=nested.map(item=>[item?.status,item?.statusCode,item?.response?.status])
     .flat().find(value=>Number.isInteger(Number(value))&&Number(value)>=400&&Number(value)<600);
   const message=String(error?.message||'');
-  const identified=Number(status||Number(message.match(/(?:^|\\b)(?:HTTP|status|statusCode)\\s*[:=]?\\s*([45]\\d{2})\\b/i)?.[1]));
+  const identified=Number(status||message.match(/(?:^|\b)(?:HTTP|statusCode|status)\s*[:=]?\s*([45]\d{2})\b/i)?.[1]);
   if(Number.isInteger(identified)&&identified>=400&&identified<600){
     const temporary=[429,500,502,503,504].includes(identified);
     return new ApiFault(temporary?'主 API 暂时不可用':'主 API 请求失败（HTTP '+identified+'）',
