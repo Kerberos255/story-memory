@@ -72,7 +72,7 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
   if(pending.length){
     counts.append(element('span','',pending.length+' 楼待处理'));
     if(groups.failed.length)counts.append(element('span','sm-progress-failed','其中 '+groups.failed.length+' 楼失败'));
-    counts.append(element('span','','分层总结 '+chapterCount+' 段'));
+    counts.append(element('span','','分层回顾 '+chapterCount+' 段'));
   }else{
     counts.append(element('span','',complete+' 楼已完成'),element('span','','0 楼待处理'));
   }
@@ -86,9 +86,9 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
   panel.append(sectionHeading);
   const groupInfo={
     failed:{title:'需要关注',sub:'自动处理已停止，请检查原因'},
-    cooldown:{title:'等待自动重试',sub:'临时故障，冷却后自动恢复'},
+    cooldown:{title:'等待自动重试',sub:!config.enabled?'启用后可重试':!config.autoSummary?'自动整理已关闭，可手动重试':'临时故障，冷却后自动恢复'},
     running:{title:'正在整理',sub:'摘要任务执行中'},
-    ready:{title:'等待整理',sub:'可自动处理，也能手动补摘'},
+    ready:{title:'等待整理',sub:!config.enabled?'启用后可整理':!config.autoSummary?'自动整理已关闭，可手动补摘':'可自动处理，也能手动补摘'},
     delay:{title:'延迟保护',sub:'最近的剧情暂缓自动整理'}
   };
   const groupList=element('div','sm-progress-groups');

@@ -357,7 +357,7 @@ test('compact compression strip edits three independent thresholds and retained 
  const cells=walk(strips[0]).filter(x=>x.className==='sm-level-cell');
  assert.equal(cells.length,3);
  const thresholds=[
-   ['阶段总结触发阈值','10'],['二次总结触发阈值','5'],['高层总结触发阈值','2']
+   ['章节回顾触发阈值','10'],['阶段回顾触发阈值','5'],['长期回顾触发阈值','2']
  ];
  for(const [label,value] of thresholds){
    const input=walk(strips[0]).find(x=>x.tag==='input'&&x.attrs['aria-label']===label);
@@ -457,12 +457,13 @@ test('generated L1 chapter uses text-only edit modal; Esc closes nested modal no
    deleteChapter:id=>{memory=deleteGeneratedChapter(memory,ctx.chat,id);}
  });
  view.open();const dialog=body.children[0].shadow.children[1];
+ find(dialog,x=>x.tag==='button'&&x.textContent==='分层回顾').fire('click');
  let card=find(dialog,x=>x.className==='sm-record');
  find(card,x=>x.attrs['aria-label']==='编辑摘要').fire('click');
  let overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
  assert.ok(overlay);
  assert.equal(walk(overlay).filter(x=>x.tag==='input').length,0,'L1 modal only has summary field');
- assert.ok(walk(overlay).some(x=>x.textContent==='编辑 阶段总结'));
+ assert.ok(walk(overlay).some(x=>x.textContent==='编辑 章节回顾'));
  dialog.fire('cancel');
  assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
  assert.equal(dialog.open,true,'closing inner modal does not close extension');
@@ -889,7 +890,7 @@ test('legacy failed floor is retryable after automatic long-text processing',()=
   assert.ok(walk(panel).some(x=>x.textContent==='需要关注'));
   assert.ok(walk(panel).some(x=>x.textContent==='#1 · 整理失败'));
   assert.ok(walk(panel).some(x=>x.tag==='button'&&x.textContent==='重新整理'));
-  assert.ok(walk(dialog).some(x=>x.placeholder==='搜索楼层、故事时间、地点或剧情'));
+  assert.ok(walk(dialog).some(x=>x.placeholder==='搜剧情，或输入 #楼层号'));
 }));
 
 test('summary limits use distinct names and auto summary has a real toggle instead of an empty heading',()=>withUI(body=>{
@@ -1132,17 +1133,17 @@ test('injection viewer distinguishes simulated content from last generation subm
   const overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
   const text=find(overlay,x=>x.tag==='textarea');
   assert.ok(!text.value.includes('实际提交'));
-  const toggle=find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮扩展发送');
+  const toggle=find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆');
   assert.ok(toggle);toggle.fire('click');
   assert.equal(text.value,'【实际提交】\n过去的剧情摘要');
-  assert.ok(walk(overlay).some(x=>x.className==='sm-preview-counter'&&x.textContent.includes('上轮生成时提交')));
+  assert.ok(walk(overlay).some(x=>x.className==='sm-preview-counter'&&x.textContent.includes('上轮提交给酒馆的记忆')));
   toggle.fire('click');
   assert.ok(!text.value.includes('实际提交'));
 }));
 
 
 test('long summary timelines page older records and filter by floor number',()=>withUI(body=>{
-  const chat=Array.from({length:76},(_,i)=>({is_user:false,mes:'第'+i+'楼的剧情',swipe_id:0}));
+  const chat=Array.from({length:136},(_,i)=>({is_user:false,mes:'第'+i+'楼的剧情',swipe_id:0}));
   let memory=freshMemory();
   for(let i=0;i<chat.length;i++)memory=commitLeaf(memory,i,messageFingerprint(chat[i]),
     normalizeDelta({summary:'第'+i+'楼摘要'}));
@@ -1151,10 +1152,19 @@ test('long summary timelines page older records and filter by floor number',()=>
     queue:{busy:false,enqueueMissing(){}},sourcePreview:()=>[]});
   view.open();const dialog=body.children[0].shadow.children[1];
   const cards=()=>walk(dialog).filter(x=>x.className==='sm-record');
-  assert.equal(cards().length,50,'initial timeline renders only the newest 50');
-  const more=find(dialog,x=>x.tag==='button'&&x.textContent==='加载更早的楼层摘要');
+  assert.equal(cards().length,20,'initial timeline renders only the newest 20');
+  const more=find(dialog,x=>x.tag==='button'&&x.textContent==='更早');
   assert.ok(more);more.fire('click');
-  assert.equal(cards().length,76);
+  assert.equal(cards().length,20);
+  const first=()=>cards()[0].attrs['data-record-key'];
+  assert.equal(first(),'floor:115');
+  chat.push({is_user:false,mes:'新楼',swipe_id:0});
+  memory=commitLeaf(memory,136,messageFingerprint(chat[136]),normalizeDelta({summary:'刚新增'}));
+  view.refresh(true);
+  assert.equal(first(),'floor:115','new data must not move the page anchor');
+  assert.ok(find(dialog,x=>x.textContent==='有新记录'));
+  memory=deleteGeneratedLeaf(memory,chat,115);view.refresh(true);
+  assert.equal(first(),'floor:114','deleted anchor moves to the next previously visible record');
   const search=find(dialog,x=>x.attrs['aria-label']==='搜索剧情时间线');
   assert.ok(search);
   search.value='#10';
@@ -1298,7 +1308,7 @@ test('settings show consistent concise Chinese labels and readable preview namin
   assert.ok(headings.slice(1).every(x=>x.length===4),
     'non-API settings headings should share the same visual width');
   assert.ok(walk(dialog).some(x=>x.textContent==='启用剧情记忆'));
-  assert.ok(walk(dialog).some(x=>x.textContent==='自定义楼层摘要与分层总结提示词'));
+  assert.ok(walk(dialog).some(x=>x.textContent==='自定义楼层摘要与分层回顾提示词'));
   assert.ok(walk(dialog).some(x=>x.textContent==='记忆长度上限（约 Tokens）'));
   const send=walk(dialog).find(x=>x.className==='sm-accordion'&&
     walk(x).some(y=>y.tag==='strong'&&y.textContent==='记忆发送'));
@@ -1312,7 +1322,7 @@ test('settings show consistent concise Chinese labels and readable preview namin
   assert.ok(modal);
   assert.ok(walk(modal).some(x=>x.className==='sm-record-modal-title'&&x.textContent==='发送预览'));
   assert.ok(walk(modal).some(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容'));
-  assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('当前草稿模拟')));
+  assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('按当前设置模拟')));
   assert.equal(walk(modal).filter(x=>x.className==='sm-preview-stat').length,2);
   assert.match(readFileSync(new URL('../style.css',import.meta.url),'utf8'),/\.sm-preview-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
@@ -1480,7 +1490,7 @@ test('processing console expands groups, retries individual floors and keeps ori
   assert.equal(find(dialog,x=>x.className==='sm-metrics'),undefined);
   assert.ok(find(dialog,x=>x.textContent==='4 楼待处理'));
   assert.ok(find(dialog,x=>x.textContent==='其中 1 楼失败'));
-  assert.ok(find(dialog,x=>x.textContent==='分层总结 0 段'));
+  assert.ok(find(dialog,x=>x.textContent==='分层回顾 0 段'));
   const retry=find(dialog,x=>x.tag==='button'&&x.textContent==='重新整理');
   assert.ok(retry);retry.fire('click');
   assert.deepEqual(enqueued,[[1]]);
@@ -1710,14 +1720,14 @@ test('summary page offers explicit restoration of hidden text only after auto-hi
 test('chapter compression failure is visible in summary and can be retried without clearing leaves',()=>withUI(async body=>{
   const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'chapter-failure'};
   const cfg=defaultSettings(),mem=freshMemory();
-  mem.chapterError={code:'chapter_no_progress',message:'分层总结没有缩短内容',updatedAt:Date.now()};
+  mem.chapterError={code:'chapter_no_progress',message:'分层回顾没有缩短内容',updatedAt:Date.now()};
   let calls=0;
   const queue={busy:false,enqueueMissing(){},retryChapters:async()=>{calls++;delete mem.chapterError;return true;}};
   const view=mountUI({context:()=>ctx,memory:()=>mem,settings:()=>cfg,queue});
   view.open();const dialog=body.children[0].shadow.children[1];
   const alert=find(dialog,x=>x.className==='sm-chapter-warning');
   assert.ok(alert);
-  assert.ok(walk(alert).some(x=>String(x.textContent||'').includes('分层总结没有缩短内容')));
+  assert.ok(walk(alert).some(x=>String(x.textContent||'').includes('分层回顾没有缩短内容')));
   const retry=find(alert,x=>x.tag==='button'&&x.textContent==='重试分层压缩');
   assert.ok(retry);retry.fire('click');
   await new Promise(resolve=>setTimeout(resolve,5));
@@ -1866,7 +1876,7 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
-  assert.ok(find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮扩展发送'));
+  assert.ok(find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆'));
   assert.ok(find(overlay,x=>x.tag==='summary'&&x.textContent.includes('记忆组成')));
   const previewFoot=find(overlay,x=>x.className==='sm-record-modal-footer');
   const previewClose=find(overlay,x=>x.className==='sm-record-modal-close');
@@ -1875,7 +1885,7 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
     node.focus=()=>{focusName=node.textContent||node.className;};
   overlay.fire('keydown',{key:'Tab',target:previewClose,shiftKey:true,preventDefault(){prevented++;}});
   assert.equal(focusName,'关闭');
-  find(previewFoot,x=>x.tag==='button'&&x.textContent==='查看上轮扩展发送').fire('click');
+  find(previewFoot,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
   assert.ok(find(previewFoot,x=>x.tag==='button'&&x.textContent==='返回模拟预览'));
 }));
 
@@ -1988,7 +1998,7 @@ test('sending preview uses a compact scrollable reader without resizing or trunc
   assert.ok(content);
   assert.equal(footer.parent,panel);
   assert.equal(area.parent,content);
-  find(footer,x=>x.tag==='button'&&x.textContent==='查看上轮扩展发送').fire('click');
+  find(footer,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
   assert.equal(area.value,longText,'last-sent text is shown in full, not sliced');
   assert.ok(find(footer,x=>x.tag==='button'&&x.textContent==='返回模拟预览'));
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
@@ -2069,4 +2079,70 @@ test('send-preview skipped candidate examples remain collapsed and bounded',()=>
   assert.ok(list.some(x=>walk(x).some(y=>String(y.textContent).includes('容量不足'))));
   const excerpt=walk(list[0]).filter(x=>x.className==='sm-injection-skipped-row');
   assert.ok(excerpt.every(x=>x.textContent.length<220));
+}));
+
+test('long timeline stays bounded, searches all saved summaries and treats bare numbers as text',()=>withUI(body=>{
+  for(const count of [1000,10000]){
+    const chat=Array.from({length:count},(_,i)=>({is_user:false,mes:'故事原文'+i}));
+    const memory=freshMemory();
+    for(let i=0;i<count;i++)memory.leaves[i]={id:'floor:'+i,sourceIndex:i,fingerprint:messageFingerprint(chat[i]),
+      userFingerprint:userFingerprint(chat,i),summary:i===2?'密码 128 只出现一次':i===128?'第 128 楼':'普通剧情摘要',time:'',location:'',delta:{}};
+    const ctx={chat,chatMetadata:{},getCurrentChatId:()=> 'many-floors'};
+    let calls=0;
+    const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
+      queue:{busy:false,enqueueMissing(){calls++;}}});
+    view.open();
+    const dialog=body.children.at(-1).shadow.children[1];
+    const cards=()=>walk(dialog).filter(x=>x.className==='sm-record');
+    assert.equal(cards().length,20);
+    const search=find(dialog,x=>x.attrs['aria-label']==='搜索剧情时间线');
+    for(const [term,keys] of [['#2',['floor:2']],['密码 128',['floor:2']],['128',['floor:128','floor:2']],['#10001',[]]]){
+      search.value=term;
+      find(dialog,x=>x.tag==='button'&&x.textContent==='搜索').fire('click');
+      assert.deepEqual(cards().map(x=>x.attrs['data-record-key']),keys);
+    }
+    assert.equal(Object.keys(memory.leaves).length,count);
+    assert.equal(calls,0);
+  }
+}));
+
+test('unsaved disabled setting makes simulated preview empty and does not call recall',()=>withUI(body=>{
+  const cfg=defaultSettings(),chat=[];
+  const ctx={chat,getCurrentChatId:()=> 'draft-off'};
+  let calls=0;
+  const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,saveSettings(){throw Error('not saved');},
+    previewHistory(){calls++;return [];},queue:{busy:false,enqueueMissing(){}}});
+  view.open();
+  const dialog=body.children[0].shadow.children[1];
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+  const row=find(dialog,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用剧情记忆'));
+  find(row,x=>x.tag==='input').checked=false;
+  find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
+  assert.match(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,/剧情记忆停用/);
+  assert.match(walk(dialog).map(x=>x.textContent).join(' '),/停用尚未保存/);
+  const close=find(dialog,x=>x.className==='sm-record-modal-close');close.fire('click');
+  cfg.enabled=false;
+  find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
+  const overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
+  assert.match(walk(overlay).map(x=>x.textContent).join(' '),/已停用剧情记忆/);
+  assert.doesNotMatch(walk(overlay).map(x=>x.textContent).join(' '),/未保存/);
+  assert.equal(calls,0);
+}));
+
+test('removing the last record on the final page restores live newest-page behavior',()=>withUI(body=>{
+  const chat=Array.from({length:21},(_,i)=>({is_user:false,mes:'剧情'+i}));
+  let memory=freshMemory();
+  const save=i=>{memory=commitLeaf(memory,i,messageFingerprint(chat[i]),normalizeDelta({summary:chat[i].mes}));};
+  chat.forEach((_,i)=>save(i));
+  const view=mountUI({context:()=>({chat}),memory:()=>memory,settings:defaultSettings,queue:{busy:false,enqueueMissing(){}}});
+  view.open();
+  const dlg=body.children[0].shadow.children[1];
+  const first=()=>find(dlg,x=>x.className==='sm-record').attrs['data-record-key'];
+  find(dlg,x=>x.tag==='button'&&x.textContent==='更早').fire('click');
+  assert.equal(first(),'floor:0');
+  memory=deleteGeneratedLeaf(memory,chat,0);view.refresh(true);
+  assert.equal(first(),'floor:20');
+  chat.push({is_user:false,mes:'新的剧情'});save(21);view.refresh(true);
+  assert.equal(first(),'floor:21');
+  assert.equal(find(dlg,x=>x.textContent==='有新记录'),undefined);
 }));

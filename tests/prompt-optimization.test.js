@@ -122,3 +122,9 @@ test('runtime host persona wiring never writes persona identity into stored sett
   assert.match(ui,/recalled,usage,null,ctx\?\.name1/);
   assert.match(ui,/countTokens\(ctx,value\),usage,ctx\?\.name1/);
 });
+
+test('L0 structured changes request evidence rather than allowing intentionally empty quotes',()=>{
+  const prompt=composeL0Prompt(defaultSettings());
+  assert.match(prompt,/每条结构化新增或变更都要填 evidence/);
+  assert.match(prompt,/必须原样引用本轮原文中一段连续短句/);
+});

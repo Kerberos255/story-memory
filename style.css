@@ -678,3 +678,10 @@
 .sm-injection-skipped-head{cursor:pointer;color:var(--accent);font-size:11px;list-style:revert}
 .sm-injection-skipped-row{margin:5px 0 0;padding:6px 8px;background:var(--surface-alt);
   border-radius:6px;color:var(--fg-weak);font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap}
+
+.sm-timeline-views,.sm-timeline-pager{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:12px 0}
+.sm-timeline-views [aria-pressed="true"]{color:var(--accent);border-color:currentColor;font-weight:650}
+.sm-timeline-pager .sm-btn,.sm-timeline-views .sm-btn{min-height:40px}
+.sm-timeline-count{font-variant-numeric:tabular-nums;margin:0 4px}
+.sm-timeline-search{margin:8px 0 10px}
+.sm-timeline-search[hidden]{display:none}
