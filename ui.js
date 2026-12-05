@@ -1,4 +1,4 @@
-import {defaultSettings,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseExtraBody,parseExcluded,parseHeaderLines} from './api.js';
@@ -21,7 +21,8 @@ const ICONS={
   arrow:['M7 17 17 7','M8 7h9v9'],
   pencil:['M12 20h9','M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z'],
   trash:['M3 6h18','M8 6V4h8v2','M6 6l1 15h10l1-15','M10 10v7','M14 10v7'],
-  check:['M20 6 9 17l-5-5']
+  check:['M20 6 9 17l-5-5'],
+  refresh:['M20 7v5h-5','M4.9 10a7.5 7.5 0 0 1 12.4-4.5L20 9','M4 17v-5h5','M19.1 14a7.5 7.5 0 0 1-12.4 4.5L4 15']
 };
 const el=(tag,cls,text)=>{
   const result=document.createElement(tag);
@@ -85,9 +86,9 @@ function textStats(){
 function settingNumber(input,label,min,max,{integer=true,optional=false}={}){
   const raw=String(input.value??'').trim(),value=Number(raw);
   if(optional&&raw===''){input.setAttribute('aria-invalid','false');return null;}
-  if(raw===''||!Number.isFinite(value)||(integer&&!Number.isInteger(value))||value<min||value>max){
+  if(raw===''||!Number.isFinite(value)||(integer&&!Number.isSafeInteger(value))||value<min||value>max){
     input.setAttribute('aria-invalid','true');input.focus?.();
-    throw Error(label+'须为 '+min+' 到 '+max+' 的'+(integer?'整数':'数字'));
+    throw Error(max===Infinity?label+'须为正整数':label+'须为 '+min+' 到 '+max+' 的'+(integer?'整数':'数字'));
   }
   input.setAttribute('aria-invalid','false');
   return value;
@@ -1011,18 +1012,35 @@ export function mountUI(api){
     const apiUrl=field('API 地址',cfg.api.url,'url');
     const apiKey=field('API 密钥',cfg.api.key||'','password');
     apiKey.input.autocomplete='new-password';
-    const modelWrap=el('div','sm-field'),modelLabel=el('span','sm-field-label','模型');
+    const modelWrap=el('div','sm-field'),modelLabel=el('label','sm-field-label','模型');
     const modelLine=el('div','sm-model-line'),modelInput=el('input','sm-input');
-    modelInput.type='text';modelInput.value=cfg.api.model||'';modelInput.placeholder='填写模型 ID 或刷新获取';
+    modelInput.type='text';modelInput.id='sm-summary-model';modelLabel.htmlFor=modelInput.id;modelInput.value=cfg.api.model||'';modelInput.placeholder='填写模型 ID 或刷新获取';
     const modelPicker=el('select','sm-input sm-select');
     modelPicker.hidden=true;modelPicker.setAttribute('aria-label','选择摘要模型');
-    const refreshModels=button('↻',async()=>{
-      refreshModels.disabled=true;refreshModels.title='正在获取模型列表';
+    const refreshLabel='刷新模型列表';
+    let modelRequest;
+    const setModelRefreshBusy=busy=>{
+      refreshModels.disabled=busy;
+      refreshModels.title=busy?'正在获取模型列表':refreshLabel;
+      if(busy)refreshModels.setAttribute('aria-busy','true');
+      else refreshModels.removeAttribute('aria-busy');
+    };
+    const clearModelChoices=()=>{
+      modelRequest?.abort();modelRequest=null;
+      setModelRefreshBusy(false);
+      modelPicker.hidden=true;modelInput.hidden=false;
+    };
+    const refreshModels=button('',async()=>{
+      if(refreshModels.disabled)return;
+      const request=new AbortController();
+      modelRequest=request;setModelRefreshBusy(true);
+      const fields=()=>[apiUrl.input.value,apiKey.input.value,headers.value];
+      const values=fields(),[url,key,headerText]=values;
+      const isCurrent=()=>modelRequest===request&&mode.value==='custom'&&
+        refreshModels.isConnected!==false&&fields().every((value,i)=>value===values[i]);
       try{
-        const found=await api.fetchSummaryModels({
-          url:apiUrl.input.value,key:apiKey.input.value,
-          headers:parseHeaderLines(headers.value)
-        });
+        const found=await api.fetchSummaryModels({url,key,headers:parseHeaderLines(headerText)},request.signal);
+        if(!isCurrent())return;
         if(!found.length){showNotice('模型列表为空，可手动填写模型 ID');return;}
         modelPicker.replaceChildren();
         const placeholder=el('option','', '选择模型…');placeholder.value='';modelPicker.append(placeholder);
@@ -1031,10 +1049,11 @@ export function mountUI(api){
         modelPicker.value=found.includes(modelInput.value)?modelInput.value:'';
         modelPicker.hidden=false;modelInput.hidden=true;
         showNotice('已获取 '+found.length+' 个模型，请选择');
-      }catch(e){showNotice(e.message||'获取模型列表失败');}
-      finally{refreshModels.disabled=false;refreshModels.title='刷新模型列表';}
+      }catch(e){if(isCurrent())showNotice(e.message||'获取模型列表失败');}
+      finally{if(modelRequest===request){modelRequest=null;setModelRefreshBusy(false);}}
     },'sm-btn sm-refresh-models');
-    refreshModels.title='刷新模型列表';refreshModels.setAttribute('aria-label','刷新模型列表');
+    refreshModels.append(svg('refresh'));
+    refreshModels.title=refreshLabel;refreshModels.setAttribute('aria-label',refreshLabel);
     modelPicker.addEventListener('change',()=>{
       if(modelPicker.value&&modelPicker.value!=='__manual__')modelInput.value=modelPicker.value;
       modelPicker.hidden=true;modelInput.hidden=false;
@@ -1053,7 +1072,10 @@ export function mountUI(api){
     const max=field('输出上限（可选）',cfg.api.maxTokens??'','number',
       '留空沿用酒馆或服务商的设置；摘要被截断时再填写。');
     max.input.placeholder='自动';max.input.max='65536';max.input.min='256';
-    const tuning=grid(temp.wrapper,thinkingWrap,max.wrapper);
+    const wait=field('等待时间（秒）',summaryTimeoutSeconds(cfg.api),'number',
+      '单次请求，默认 '+SUMMARY_TIMEOUT_DEFAULT+' 秒。');
+    wait.input.min='1';
+    const tuning=grid(temp.wrapper,thinkingWrap,max.wrapper,wait.wrapper);
     tuning.className+=' sm-api-tuning-grid';
     const customFields=el('div','sm-form-stack');
     customFields.append(apiUrl.wrapper,apiKey.wrapper,modelWrap);
@@ -1079,12 +1101,14 @@ export function mountUI(api){
 
     const updateMode=()=>{
       const custom=mode.value==='custom';
+      if(!custom)clearModelChoices();
       customFields.hidden=!custom;modeTip.hidden=custom;extra.hidden=!custom;
       if(custom)mode.removeAttribute('aria-describedby');
       else mode.setAttribute('aria-describedby',modeTip.id);
-      temp.wrapper.hidden=!custom;thinkingWrap.hidden=!custom;
+      temp.wrapper.hidden=!custom;thinkingWrap.hidden=!custom;wait.wrapper.hidden=!custom;
       tuning.classList.toggle('sm-api-tuning-main',!custom);
     };
+    for(const control of [apiUrl.input,apiKey.input,headers])control.addEventListener('input',clearModelChoices);
     mode.addEventListener('change',updateMode);updateMode();
     box.append(accordion('api','摘要 API','选择跟随主 API，或配置独立摘要模型',[
       modeWrap,customFields,tuning,extra
@@ -1331,6 +1355,9 @@ export function mountUI(api){
         const savedOutput=cfg.api.maxTokens==null?'':String(cfg.api.maxTokens);
         next.api.maxTokens=next.api.mode==='custom'||String(max.input.value).trim()!==savedOutput
           ?settingNumber(max.input,'输出上限',256,65536,{optional:true}):cfg.api.maxTokens;
+        next.api.timeoutSeconds=next.api.mode==='custom'
+          ?settingNumber(wait.input,'等待时间',1,Infinity)
+          :summaryTimeoutSeconds(settingsDraft?.api??api.settings().api);
         next.api.include=parseExtraBody(included.value);
         next.api.exclude=parseExcluded(excluded.value);
         next.api.headers=parseHeaderLines(headers.value);

@@ -2,9 +2,18 @@
 export const META_KEY = 'story_memory_v1';
 export const SETTINGS_KEY = 'story_memory_settings_v1';
 
+export const SUMMARY_TIMEOUT_DEFAULT=180;
+export function summaryTimeoutSeconds(channel){
+  const explicit=channel?.timeoutSeconds;
+  // 90 was the old invisible default, stored even when users never chose it.
+  const legacy=Number(channel?.timeout);
+  const saved=Number(explicit??(legacy===90?undefined:legacy));
+  return Number.isSafeInteger(saved)&&saved>0?saved:SUMMARY_TIMEOUT_DEFAULT;
+}
+
 export function defaultSettings() {
   return {
-    enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeout:90,temperature:0},
+    enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
     summary: {keepRecent:3,autoHide:true,delayFloors:3,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},

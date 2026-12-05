@@ -1,4 +1,4 @@
-import {defaultSettings,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
+import {defaultSettings,summaryTimeoutSeconds,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
 import {SummaryQueue} from './queue.js';
 import {listSummaryModels} from './api.js';
@@ -26,7 +26,7 @@ function getSettings(){
   const raw=getContext()?.extensionSettings?.[SETTINGS_KEY];
   const base=defaultSettings();
   if(raw&&typeof raw==='object'){
-    settings={...base,...raw,api:{...base.api,...raw.api},
+    settings={...base,...raw,api:{...base.api,...raw.api,timeoutSeconds:summaryTimeoutSeconds(raw.api)},
       summary:{...base.summary,...raw.summary},extraction:{...base.extraction,...raw.extraction},
       injection:{...base.injection,...raw.injection},
       vector:{...base.vector,...raw.vector},retrieval:{...base.retrieval,...raw.retrieval},
@@ -34,6 +34,7 @@ function getSettings(){
   }else settings=base;
   // Retire legacy per-section injection flags. Search toggles now control both
   // retrieval and delivery; stale false flags must never silently block them.
+  delete settings.api.timeout;
   delete settings.injection.retrieval;
   delete settings.injection.vector;
   return settings;
@@ -200,8 +201,8 @@ function removeEntityCorrection(kind,id){
   const ctx=getContext();if(!ctx?.getCurrentChatId?.())throw Error('聊天未就绪');
   writeMemory(ctx,clearEntityCorrection(peekMemory(ctx),kind,id));afterMemoryChanged();
 }
-async function fetchSummaryModels(config){
-  return listSummaryModels(getContext(),config);
+async function fetchSummaryModels(config,signal){
+  return listSummaryModels(getContext(),config,signal);
 }
 async function indexNow(){
   if(!vectorIndexer)throw Error('记忆索引未就绪');

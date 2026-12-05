@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeHeaders,normalizeChannelUrl,makeBody,extractJSONObject,ApiFault,buildSummaryMessages} from '../api.js';
-import {defaultSettings,freshMemory} from '../core.js';
+import {defaultSettings,freshMemory,summaryTimeoutSeconds} from '../core.js';
 test('custom headers and body parameters pass through ST Custom route',()=>{
  const api={...defaultSettings().api,mode:'custom',url:'https://example.invalid/v1',key:'synthetic-test-only',model:'sample',
    exclude:['temperature','chat_completion_source','messages'],
@@ -221,4 +221,74 @@ test('main API recognizes structured transient faults without retrying permanent
     await assert.rejects(()=>requestChat(channel,[{role:'user',content:'test'}],
       {generateRaw:async()=>{throw error;}}),e=>e instanceof ApiFault&&e.code===code&&e.status===status);
   }
+});
+
+
+test('timeout default and migration distinguish the old implicit 90 from a deliberate setting',()=>{
+ assert.equal(summaryTimeoutSeconds(defaultSettings().api),180);
+ assert.equal(summaryTimeoutSeconds({timeout:90}),180);
+ assert.equal(summaryTimeoutSeconds({timeout:270}),270);
+ assert.equal(summaryTimeoutSeconds({timeout:300,timeoutSeconds:90}),90);
+ assert.equal(summaryTimeoutSeconds({timeoutSeconds:999}),999);
+ assert.equal(summaryTimeoutSeconds({timeoutSeconds:0}),180);
+ assert.equal(summaryTimeoutSeconds({timeoutSeconds:1}),1);
+});
+
+test('standalone timeout covers response headers and body, not an upstream HTTP 504',async()=>{
+ const oldFetch=globalThis.fetch,oldSetTimeout=globalThis.setTimeout;
+ let elapsed,expire,mode='headers',calls=0;
+ const abortable=signal=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+ globalThis.setTimeout=(fn,ms)=>{elapsed=ms;expire=fn;return 0;};
+ globalThis.fetch=async(_,options)=>{
+   calls++;
+   assert.equal(Object.hasOwn(JSON.parse(options.body),'timeoutSeconds'),false);
+   if(mode==='headers')return abortable(options.signal);
+   if(mode==='body')return {ok:true,json:()=>abortable(options.signal)};
+   return {ok:false,status:504};
+ };
+ const cfg={...defaultSettings().api,mode:'custom',url:'https://example.invalid/v1',
+   key:'synthetic',model:'sample',timeoutSeconds:600};
+ const ctx={getRequestHeaders:()=>({})};
+ try{
+   for(const phase of ['headers','body']){
+     mode=phase;
+     const p=requestChat(cfg,[],ctx);
+     await Promise.resolve();
+     assert.equal(elapsed,600000);
+     expire();
+     await assert.rejects(p,e=>e.code==='timeout'&&e.timeoutSeconds===600&&e.timeoutStage===phase);
+   }
+   mode='headers';
+   const long=requestChat({...cfg,timeoutSeconds:2147488},[],ctx);
+   assert.equal(elapsed,2147483000);
+   expire();
+   assert.equal(elapsed,5000,'an oversized wait continues instead of aborting early');
+   expire();
+   await assert.rejects(long,e=>e.code==='timeout'&&e.timeoutSeconds===2147488);
+   mode='gateway';
+   await assert.rejects(requestChat(cfg,[],ctx),e=>e.code==='upstream_http_504'&&e.timeoutSeconds===undefined);
+   const ctrl=new AbortController();ctrl.abort();
+   await assert.rejects(requestChat(cfg,[],ctx,ctrl.signal),e=>e.code==='cancelled');
+   assert.equal(calls,4);
+ }finally{globalThis.fetch=oldFetch;globalThis.setTimeout=oldSetTimeout;}
+});
+
+test('refresh model discovery aborts on its own 15 second limit and on caller cancellation',async t=>{
+  const realFetch=globalThis.fetch;
+  t.mock.timers.enable({apis:['setTimeout']});
+  const ctx={getRequestHeaders:()=>({})},cfg={url:'https://summary.example.invalid/v1',key:'mock'};
+  globalThis.fetch=(_,{signal})=>Promise.resolve({ok:true,json:()=>new Promise((_,reject)=>
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))});
+  try{
+    const slow=listSummaryModels(ctx,cfg);
+    const timeout=assert.rejects(slow,e=>e.code==='model_list_timeout'&&e.status===504);
+    await Promise.resolve();
+    t.mock.timers.tick(15000);
+    await timeout;
+    const controller=new AbortController(),pending=listSummaryModels(ctx,cfg,controller.signal);
+    const cancelled=assert.rejects(pending,e=>e.code==='cancelled');
+    await Promise.resolve();
+    controller.abort();
+    await cancelled;
+  }finally{globalThis.fetch=realFetch;}
 });

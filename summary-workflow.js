@@ -1,7 +1,7 @@
 // Request-sized chunks are internal safeguards, not model limits or user settings.
 import {ApiFault,requestChat,buildSummaryMessages,buildChapterMessages,
   parseL0Response,repairL0Messages} from './api.js';
-import {floorUserMessages,normalizeDelta,hashText} from './core.js';
+import {floorUserMessages,normalizeDelta,hashText,SUMMARY_TIMEOUT_DEFAULT} from './core.js';
 
 const SOURCE_CHUNK=14000,MERGE_INPUT=13000,MAX_PARTS=64;
 
@@ -96,12 +96,22 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
   const [system,prefix]=buildSummaryMessages(index,ctx.chat,memory,settings,'');
   // The checkpoint contains only completed normalized parts and source offsets.
   // Hash the actual prompt prefix: unrelated later floors need not invalidate it.
-  const signature=hashText(source)+':'+source.length+':'+hashText(JSON.stringify({
-    api:settings.api,extraction:settings.extraction,system:system.content,prefix:prefix.content
+  const signatureFor=api=>hashText(source)+':'+source.length+':'+hashText(JSON.stringify({
+    api,extraction:settings.extraction,system:system.content,prefix:prefix.content
   }));
+  const {timeout,timeoutSeconds,...channel}=settings.api;
+  const signature=signatureFor(channel); // Transport time limits do not change completed content.
+  const matchesSignature=saved=>{
+    if(saved?.version===2)return saved.signature===signature;
+    if(saved?.version!==1)return false;
+    // v1 signed the entire channel with its old timeout field. Reuse only an exact legacy match.
+    const previous=Object.fromEntries(Object.entries(settings.api).map(([key,value])=>
+      key==='timeoutSeconds'?['timeout',value===SUMMARY_TIMEOUT_DEFAULT?90:value]:[key,value]));
+    return saved.signature===signatureFor(previous);
+  };
   let chunks=splitSource(source),results=[];
   const saved=options.resume;
-  if(saved?.version===1&&saved.signature===signature&&Array.isArray(saved.lengths)&&
+  if(matchesSignature(saved)&&Array.isArray(saved.lengths)&&
     saved.lengths.length>1&&saved.lengths.length<=MAX_PARTS&&
     saved.lengths.every(n=>Number.isInteger(n)&&n>0)&&
     saved.lengths.reduce((n,x)=>n+x,0)===source.length&&
@@ -114,7 +124,7 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
   }
   const checkpoint=async()=>{
     if(typeof options.onCheckpoint!=='function'||chunks.length<2||chunks.length>16)return;
-    const value={version:1,signature,lengths:chunks.map(x=>x.length),
+    const value={version:2,signature,lengths:chunks.map(x=>x.length),
       results:structuredClone(results),updatedAt:Date.now()};
     // Bound chat metadata growth; oversized tasks still work without checkpoints.
     if(JSON.stringify(value).length<=120000)await options.onCheckpoint(value);

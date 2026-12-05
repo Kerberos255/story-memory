@@ -28,6 +28,10 @@ const ERRORS={
 };
 export function describeTaskError(task){
   const code=String(task?.code||'');
+  if(code==='timeout'&&Number.isInteger(task.timeoutSeconds)){
+    const stage=task.timeoutStage==='body'?'读取响应':'等待响应';
+    return '副 API '+stage+'超时（'+task.timeoutSeconds+' 秒）';
+  }
   if(Object.hasOwn(ERRORS,code))return ERRORS[code];
   if(/^upstream_http_5\d\d$/.test(code))return 'API 服务暂时不可用';
   return code?'错误代码：'+code:'未记录错误原因';
@@ -47,7 +51,17 @@ export function pendingGroups(memory,chat,config){
   return {groups,pending,complete:chat.reduce((n,_,i)=>n+(leafValid(memory,chat,i)?1:0),0)};
 }
 export function createPendingPanel({memory,chat,config,queue,state,summary,chapterCount,rerender,notice}){
-  const {groups,pending,complete}=summary||pendingGroups(memory,chat,config);
+  const {groups:baseGroups,pending,complete}=summary||pendingGroups(memory,chat,config);
+  const pendingSet=new Set(pending), running=new Set(baseGroups.running), queued=new Map();
+  for(const {index} of queue?.jobs||[]){
+    if(pendingSet.has(index)&&!running.has(index)&&!queued.has(index))queued.set(index,queued.size+1);
+  }
+  const groups={...baseGroups,running:[...running,...queued.keys()]};
+  if(queued.size){
+    for(const kind of ['failed','cooldown','ready','delay']){
+      groups[kind]=groups[kind].filter(i=>!queued.has(i));
+    }
+  }
   const total=complete+pending.length;
   const panel=element('section','sm-progress-panel');
   panel.setAttribute('data-testid','summary-progress');
@@ -82,54 +96,63 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
     return panel;
   }
   const sectionHeading=element('div','sm-progress-section-heading');
-  sectionHeading.append(element('strong','','待处理任务'),element('span','', '按状态分类 · 异常优先'));
+  sectionHeading.append(element('strong','','待处理任务'),element('span','', '按状态分类'));
   panel.append(sectionHeading);
   const groupInfo={
     failed:{title:'需要关注',sub:'自动处理已停止，请检查原因'},
     cooldown:{title:'等待自动重试',sub:!config.enabled?'启用后可重试':!config.autoSummary?'自动整理已关闭，可手动重试':'临时故障，冷却后自动恢复'},
-    running:{title:'正在整理',sub:'摘要任务执行中'},
+    running:{title:'正在整理',sub:queued.size?queued.size+' 楼排队中，按顺序处理':'摘要任务执行中'},
     ready:{title:'等待整理',sub:!config.enabled?'启用后可整理':!config.autoSummary?'自动整理已关闭，可手动补摘':'可自动处理，也能手动补摘'},
     delay:{title:'延迟保护',sub:'最近的剧情暂缓自动整理'}
   };
   const groupList=element('div','sm-progress-groups');
-  const ordered=['failed','cooldown','running','ready','delay'].filter(x=>groups[x].length);
-  if(state.expanded&&!ordered.includes(state.expanded))state.expanded=ordered[0]||'';
+  const ordered=['running','failed','cooldown','ready','delay'].filter(x=>groups[x].length);
+  const expandable=ordered.filter(x=>x!=='running');
+  if(state.expanded&&!expandable.includes(state.expanded))state.expanded=expandable[0]||'';
   const enqueue=(indices)=>{
     if(!config.enabled||!queue)return;
     queue.enqueue(indices);
-    notice?.(indices.length===1?'已将 #'+indices[0]+' 加入整理队列':'已将 '+indices.length+' 楼加入整理队列');
+    if(indices.length>1)notice?.('已将 '+indices.length+' 楼加入整理队列');
   };
   const queueButton=(label,indices,cls)=>{
-    const item=button(label,()=>enqueue(indices),cls);
-    item.disabled=!config.enabled;
-    if(item.disabled)item.title='请先启用剧情记忆';
+    const one=indices.length===1,index=indices[0];
+    const current=one&&running.has(index);
+    const waiting=one&&queued.has(index);
+    const item=button(current||waiting?label+' · '+(current?'正在整理':'已排队'):label,()=>enqueue(indices),cls);
+    item.disabled=!config.enabled||current||waiting;
+    if(!config.enabled)item.title='请先启用剧情记忆';
+    else if(waiting)item.title='排队第 '+queued.get(index)+' 位';
+    else if(current)item.title='#'+index+' 正在整理';
     return item;
   };
   for(const kind of ordered){
     const indices=groups[kind],info=groupInfo[kind];
     const card=element('div','sm-progress-group'+(kind==='failed'?' is-failed':''));
-    const heading=button('',()=>{state.expanded=state.expanded===kind?'':kind;rerender();},'sm-progress-group-head');
-    heading.setAttribute('aria-expanded',String(state.expanded===kind));
+    const active=kind==='running';
+    const heading=active?element('div','sm-progress-group-head is-static'):
+      button('',()=>{state.expanded=state.expanded===kind?'':kind;rerender();},'sm-progress-group-head');
+    if(!active)heading.setAttribute('aria-expanded',String(state.expanded===kind));
     const dot=element('span','sm-progress-dot is-'+kind),copy=element('span','sm-progress-group-copy');
     copy.append(element('strong','',info.title),element('small','',info.sub));
-    heading.append(dot,copy,element('span','sm-progress-group-count',indices.length+' 楼'),
-      chevronIcon('sm-progress-chevron'));
+    heading.append(dot,copy,element('span','sm-progress-group-count',indices.length+' 楼'));
+    if(!active)heading.append(chevronIcon('sm-progress-chevron'));
     card.append(heading);
-    if(state.expanded===kind){
+    if(active||state.expanded===kind){
       const details=element('div','sm-progress-details');
       if(['failed','cooldown','running'].includes(kind)){
         for(const i of indices.slice(0,24)){
           const task=taskForFloor(memory,chat,i)||{};
           const row=element('div','sm-progress-task'),text=element('div','sm-progress-task-copy');
-          text.append(element('strong','', '#'+i+' · '+(kind==='failed'?'整理失败':kind==='cooldown'?'等待恢复':'正在处理')),
-            element('small','',describeTaskError(task)));
+          text.append(element('strong','', '#'+i+' · '+(queued.has(i)?'已排队':active?'正在处理':kind==='failed'?'整理失败':'等待恢复')));
+          if(queued.has(i))text.append(element('small','', '排队第 '+queued.get(i)+' 位'));
+          if(!active)text.append(element('small','',describeTaskError(task)));
           if(kind==='cooldown'&&Number(task.nextRetryAt)>0)
             text.append(element('small','', '预计 '+new Date(task.nextRetryAt).toLocaleTimeString('zh-CN')+' 后重试'));
           if(kind==='failed')
             text.append(element('small','', '已尝试 '+(task.attempts||1)+' 次 · '+
               (task.updatedAt?new Date(task.updatedAt).toLocaleString('zh-CN'):'时间未知')));
           row.append(text);
-          if(kind!=='running')row.append(queueButton(kind==='failed'?'重新整理':'立即重试',
+          if(!active)row.append(queueButton(kind==='failed'?'重新整理':'立即重试',
             [i],'sm-btn sm-btn-sm'+(kind==='failed'?' sm-btn-primary':'')));
           details.append(row);
         }

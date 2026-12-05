@@ -1,5 +1,5 @@
 // Minimal ST-proxied OpenAI compatible client. Never log headers, keys, or story text.
-import {floorUserMessages,leafValid,deriveState} from './core.js';
+import {floorUserMessages,leafValid,deriveState,summaryTimeoutSeconds} from './core.js';
 const HOP=new Set(['host','connection','cookie','set-cookie','content-length','transfer-encoding','proxy-authorization','proxy-authenticate','origin','referer','authorization','x-api-key','api-key','x-auth-token','x-goog-api-key']);
 export class ApiFault extends Error {
   constructor(message,status=0,code='api_error'){super(message);this.name='ApiFault';this.status=status;this.code=code;}
@@ -139,9 +139,18 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
   }
   const body=makeBody(channel,messages);
   if(!ctx?.getRequestHeaders)throw new ApiFault('SillyTavern 上下文未就绪');
+  if(externalSignal?.aborted)throw new ApiFault('请求已取消',0,'cancelled');
   const controller=new AbortController();
-  const timeout=Math.max(10,Math.min(300,Number(channel.timeout)||90))*1000;
-  const t=setTimeout(()=>controller.abort(),timeout);
+  const timeoutSeconds=summaryTimeoutSeconds(channel);
+  // Browser timers overflow beyond 2^31−1 ms. Schedule long waits in safe chunks.
+  const maxTimerSeconds=Math.floor(0x7fffffff/1000);
+  let timer;
+  const arm=(remaining)=>{
+    const chunk=Math.min(remaining,maxTimerSeconds);
+    timer=setTimeout(()=>remaining>chunk?arm(remaining-chunk):controller.abort(),chunk*1000);
+  };
+  arm(timeoutSeconds);
+  let readingBody=false;
   const onAbort=()=>controller.abort();externalSignal?.addEventListener('abort',onAbort,{once:true});
   try{
     const response=await fetch('/api/backends/chat-completions/generate',{
@@ -149,6 +158,7 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
     });
     if(!response.ok)throw new ApiFault('副 API 返回 HTTP '+response.status,response.status,
       response.status===413?'request_too_large':'upstream_http_'+response.status);
+    readingBody=true;
     const json=await response.json().catch(()=>{throw new ApiFault('副 API 返回无效 JSON',502,'invalid_api_response');});
     // Some ST proxy paths wrap upstream 4xx in a 200 JSON error. Never retry unknown policy errors.
     if(json?.error){
@@ -162,10 +172,14 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
     return content;
   }catch(err){
     if(externalSignal?.aborted)throw new ApiFault('请求已取消',0,'cancelled');
-    if(controller.signal.aborted)throw new ApiFault('副 API 请求超时',504,'timeout');
+    if(controller.signal.aborted){
+      const stage=readingBody?'读取响应':'等待响应';
+      throw Object.assign(new ApiFault('副 API '+stage+'超时（'+timeoutSeconds+' 秒）',504,'timeout'),
+        {timeoutSeconds,timeoutStage:readingBody?'body':'headers'});
+    }
     if(err instanceof ApiFault)throw err;
     throw new ApiFault('副 API 网络传输失败',502,'network_error');
-  }finally{clearTimeout(t);externalSignal?.removeEventListener('abort',onAbort);}
+  }finally{clearTimeout(timer);externalSignal?.removeEventListener('abort',onAbort);}
 }
 export function extractJSONObject(response) {
   const text=String(response||'').trim().replace(/<thinking>[\s\S]*?<\/thinking>/gi,'');
@@ -383,21 +397,35 @@ export function buildChapterMessages(entries,settings,kind='chapter'){
 }
 
 /** Fetch remote models through ST's Custom proxy using only this channel's API key. */
-export async function listSummaryModels(ctx,{url,key='',headers={}}){
+export async function listSummaryModels(ctx,{url,key='',headers={}},externalSignal){
   if(!ctx?.getRequestHeaders)throw new ApiFault('酒馆尚未就绪');
   const customUrl=normalizeChannelUrl(url);
   if(!key.trim())throw new ApiFault('请先输入摘要 API 密钥');
+  if(externalSignal?.aborted)throw new ApiFault('已取消获取模型列表',0,'cancelled');
   const customHeaders={...normalizeHeaders(headers),Authorization:'Bearer '+key.trim()};
-  const response=await fetch('/api/backends/chat-completions/status',{
-    method:'POST',headers:ctx.getRequestHeaders(),cache:'no-store',
-    body:JSON.stringify({
-      chat_completion_source:'custom',
-      custom_url:customUrl,custom_include_headers:JSON.stringify(customHeaders)
-    })
-  });
-  if(!response.ok)throw new ApiFault('模型列表获取失败（HTTP '+response.status+'）',response.status,'model_list_failed');
-  const data=await response.json();
-  if(!Array.isArray(data?.data))throw new ApiFault('服务端未返回标准模型列表，可手动输入模型 ID',422,'model_list_invalid');
-  return [...new Set(data.data.map(x=>typeof x?.id==='string'?x.id.trim():'')
-    .filter(x=>x.length>0&&x.length<=256))].sort((a,b)=>a.localeCompare(b));
+  const controller=new AbortController(),onAbort=()=>controller.abort();
+  externalSignal?.addEventListener('abort',onAbort,{once:true});
+  const timer=setTimeout(onAbort,15000);
+  try{
+    const response=await fetch('/api/backends/chat-completions/status',{
+      method:'POST',headers:ctx.getRequestHeaders(),cache:'no-store',signal:controller.signal,
+      body:JSON.stringify({
+        chat_completion_source:'custom',
+        custom_url:customUrl,custom_include_headers:JSON.stringify(customHeaders)
+      })
+    });
+    if(!response.ok)throw new ApiFault('模型列表获取失败（HTTP '+response.status+'）',response.status,'model_list_failed');
+    const data=await response.json();
+    if(!Array.isArray(data?.data))throw new ApiFault('服务端未返回标准模型列表，可手动输入模型 ID',422,'model_list_invalid');
+    return [...new Set(data.data.map(x=>typeof x?.id==='string'?x.id.trim():'')
+      .filter(x=>x.length>0&&x.length<=256))].sort((a,b)=>a.localeCompare(b));
+  }catch(err){
+    if(externalSignal?.aborted)throw new ApiFault('已取消获取模型列表',0,'cancelled');
+    if(controller.signal.aborted)throw new ApiFault('模型列表获取超时（15 秒），可重试或手动输入',504,'model_list_timeout');
+    if(err instanceof ApiFault)throw err;
+    throw new ApiFault('模型列表获取失败，可重试或手动输入',502,'model_list_failed');
+  }finally{
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort',onAbort);
+  }
 }

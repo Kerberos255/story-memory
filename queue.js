@@ -249,6 +249,8 @@ export class SummaryQueue{
         memory.tasks[index]={status:canRecover?'cooldown':'failed',
           code:err instanceof ApiFault?err.code:'unknown',
           httpStatus:err instanceof ApiFault?err.status||null:null,
+          ...(err instanceof ApiFault&&err.code==='timeout'&&err.timeoutSeconds
+            ?{timeoutSeconds:err.timeoutSeconds,timeoutStage:err.timeoutStage}:{}),
           attempts:attempts+attempt+1,autoRetries:canRecover?autoRetries+1:autoRetries,
           updatedAt:Date.now(),fingerprint,userFingerprint:userFp,
           nextRetryAt:canRecover?Date.now()+BACKOFF_MS[autoRetries]:null,

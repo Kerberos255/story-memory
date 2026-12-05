@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountUI} from '../ui.js';
-import {describeTaskError} from '../pending-ui.js';
+import {createPendingPanel,describeTaskError} from '../pending-ui.js';
 import {freshMemory,defaultSettings,commitLeaf,normalizeDelta,messageFingerprint,userFingerprint,editGeneratedLeaf,deleteGeneratedLeaf,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,deriveState,addManual,correctEntity,clearEntityCorrection} from '../core.js';
 import {readFileSync} from 'node:fs';
 
@@ -1066,7 +1066,7 @@ test('old summaries with explicit opening time show labeled time and place witho
   assert.match(css,/\.sm-record-subtitle\{[^}]*white-space:normal;overflow-wrap:anywhere/);
 }));
 
-test('Think dropdown sits with temperature and output limit and persists Auto to Max',()=>withUI(body=>{
+test('standalone API tuning keeps Think and timeout together, validates seconds, and preserves main mode',()=>withUI(body=>{
   const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'think-setting'};
   let cfg=defaultSettings(),saved;
   cfg.api.mode='custom';cfg.api.model='synthetic-model';cfg.api.url='https://example.invalid/v1';
@@ -1077,7 +1077,8 @@ test('Think dropdown sits with temperature and output limit and persists Auto to
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   const tuning=find(dialog,x=>x.className?.includes('sm-api-tuning-grid'));
   assert.ok(tuning);
-  assert.equal(tuning.children.length,3,'three aligned controls under the selected model');
+  assert.deepEqual(tuning.children.map(field=>walk(field).find(x=>x.className==='sm-field-label').textContent),
+    ['温度','Think 等级','输出上限（可选）','等待时间（秒）']);
   const think=walk(tuning).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='Think 等级'));
   assert.ok(think);
   const select=find(think,x=>x.tag==='select');
@@ -1085,11 +1086,23 @@ test('Think dropdown sits with temperature and output limit and persists Auto to
   assert.deepEqual(select.children.map(x=>x.value),['auto','low','medium','high','max']);
   assert.equal(select.value,'auto');
   select.value='max';
-  find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
+  const wait=find(tuning.children[3],x=>x.tag==='input');
+  assert.equal(wait.value,'180');
+  assert.equal(wait.min,'1');assert.ok(!wait.max);
+  const save=()=>find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
+  for(const value of ['','0','-1','180.5','9007199254740992']){
+    wait.value=value;save();assert.equal(saved,undefined);
+    assert.equal(wait.attrs['aria-invalid'],'true');
+  }
+  wait.value='600';save();
+  assert.equal(saved.api.timeoutSeconds,600);
   assert.equal(saved.api.thinkLevel,'max');
-  const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
-  assert.match(css,/\.sm-api-tuning-grid\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
-  assert.match(css,/@media\(max-width:700px\)[\s\S]*\.sm-api-tuning-grid\{grid-template-columns:1fr\}/);
+  const mode=find(dialog,x=>x.id==='sm-summary-api-mode');
+  mode.value='main';mode.fire('change');
+  const latest=find(dialog,x=>x.className?.includes('sm-api-tuning-grid'));
+  assert.equal(latest.children[3].hidden,true);
+  save();assert.equal(saved.api.timeoutSeconds,600);
+  assert.equal(saved.api.mode,'main');
 }));
 
 
@@ -2145,4 +2158,77 @@ test('removing the last record on the final page restores live newest-page behav
   chat.push({is_user:false,mes:'新的剧情'});save(21);view.refresh(true);
   assert.equal(first(),'floor:21');
   assert.equal(find(dlg,x=>x.textContent==='有新记录'),undefined);
+}));
+
+test('manual retries move to the live list in queue order, without blocking other floors',()=>withUI(()=>{
+  const chat=Array.from({length:4},(_,i)=>({is_user:false,mes:'虚构剧情 '+i,swipe_id:0}));
+  let memory=freshMemory();
+  const config=defaultSettings(),state={expanded:'cooldown',all:true,limit:40};
+  const task=(i,status)=>({status,code:'timeout',nextRetryAt:Date.now()+60000,
+    fingerprint:messageFingerprint(chat[i]),userFingerprint:userFingerprint(chat,i)});
+  for(let i=0;i<chat.length;i++)memory.tasks[i]=task(i,i===0?'running':'cooldown');
+  const jobs=[{index:2},{index:99}],calls=[];
+  const queue={busy:true,jobs,enqueue(indices){calls.push(...indices);jobs.push(...indices.map(index=>({index})));}};
+  const panel=()=>createPendingPanel({memory,chat,config,queue,state,chapterCount:0,rerender(){},
+    notice(){assert.fail('single-floor queue status belongs on its own row');}});
+  const button=(root,text)=>find(root,x=>x.tag==='button'&&x.textContent===text);
+  const group=(root,title)=>find(root,x=>x.className==='sm-progress-group'&&
+    walk(x).some(node=>node.tag==='strong'&&node.textContent===title));
+  const rows=root=>walk(root).filter(x=>x.className==='sm-progress-task').map(row=>
+    find(row,x=>x.tag==='strong').textContent);
+  let view=panel();
+  assert.deepEqual(rows(group(view,'正在整理')),['#0 · 正在处理','#2 · 已排队']);
+  const cooldown=group(view,'等待自动重试');
+  assert.deepEqual(rows(cooldown),['#1 · 等待恢复','#3 · 等待恢复']);
+  assert.ok(button(view,'#2 · 已排队').disabled);
+  assert.ok(button(view,'#0 · 正在整理').disabled);
+  const retry=button(cooldown,'立即重试');assert.equal(retry.disabled,false);retry.fire('click');
+  assert.deepEqual(calls,[1]);
+  view=panel();
+  assert.deepEqual(rows(group(view,'正在整理')),['#0 · 正在处理','#2 · 已排队','#1 · 已排队']);
+  assert.deepEqual(rows(group(view,'等待自动重试')),['#3 · 等待恢复']);
+  assert.equal(state.expanded,'cooldown');
+
+  memory=commitLeaf(memory,0,messageFingerprint(chat[0]),normalizeDelta({summary:'完成'}));
+  jobs.shift();memory.tasks[2]=task(2,'running');
+  view=panel();
+  assert.deepEqual(rows(group(view,'正在整理')),['#2 · 正在处理','#1 · 已排队']);
+  assert.ok(find(group(view,'正在整理'),node=>node.textContent==='排队第 1 位'));
+  delete memory.tasks[2];jobs.length=0;
+  assert.equal(group(panel(),'正在整理'),undefined,'emptied queue leaves no stale live group');
+}));
+
+test('refresh resets immediately on connection edits and ignores old responses',()=>withUI(async body=>{
+  const cfg=defaultSettings();
+  cfg.api={...cfg.api,mode:'custom',url:'https://summary.example.invalid/v1',key:'synthetic',model:'old-model'};
+  const pending=[];
+  const view=mountUI({context:()=>({chat:[]}),memory:freshMemory,settings:()=>cfg,
+    queue:{busy:false,enqueueMissing(){}},
+    fetchSummaryModels:(_cfg,signal)=>new Promise(resolve=>pending.push({resolve,signal}))});
+  view.open();
+  const root=body.children[0].shadow;
+  find(root,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+  const button=find(root,x=>x.attrs['aria-label']==='刷新模型列表');
+  const picker=find(root,x=>x.attrs['aria-label']==='选择摘要模型');
+  const url=find(root,x=>x.type==='url'&&x.value===cfg.api.url);
+  assert.equal(button.children[0].tag,'svg');
+  button.fire('click');button.fire('click');
+  assert.equal(pending.length,1);
+  assert.equal(button.getAttribute('aria-busy'),'true');
+  url.value='https://next.example.invalid/v1';url.fire('input');
+  assert.equal(pending[0].signal.aborted,true);
+  assert.equal(button.disabled,false);
+  button.fire('click');
+  pending[0].resolve(['stale-model']);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(picker.hidden,true);
+  assert.equal(button.getAttribute('aria-busy'),'true');
+  pending[1].resolve(['fresh-model']);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(picker.hidden,false);
+  assert.ok(picker.children.some(x=>x.value==='fresh-model'));
+  assert.equal(button.getAttribute('aria-busy'),null);
+  const mode=find(root,x=>x.id==='sm-summary-api-mode');
+  mode.value='main';mode.fire('change');
+  assert.equal(picker.hidden,true);
 }));

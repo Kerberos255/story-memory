@@ -171,11 +171,13 @@ test('completed source chunks can resume safely without persisting partial leaf 
   assert.equal(checkpoint.results.length,1);
   assert.deepEqual(memory.leaves,{},'checkpoint is not an accepted L0 leaf');
   const before=calls;
+  settings.api.timeoutSeconds=600;
+  const expectedNewChunks=checkpoint.lengths.length-checkpoint.results.length;
   const full=await summarizeFloor(1,ctx,memory,settings,null,{
     resume:checkpoint,onCheckpoint:async progress=>{checkpoint=progress;}
   });
   assert.ok(full.summary);
-  assert.ok(calls>=before+1);
+  assert.equal(calls-before,expectedNewChunks,'changing the wait must not rerun completed chunks');
   assert.ok(checkpoint.results.length>=2);
   const oldCount=calls;
   await summarizeFloor(1,ctx,memory,{...settings,api:{...settings.api,model:'changed-model'}},
