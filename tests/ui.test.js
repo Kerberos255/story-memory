@@ -2234,10 +2234,14 @@ test('refresh resets immediately on connection edits and ignores old responses',
   assert.equal(picker.hidden,true);
 }));
 
-test('advanced API editors preserve JSON types and keep invalid raw drafts',()=>withUI(()=>{
+function fakeExtraEditorUI(){
  const el=(tag,cls='',text='')=>{const n=new FakeElement(tag);n.className=cls;n.textContent=text;return n;};
- const ui={el,button:(label,fn,cls)=>{const n=el('button',cls,label);n.addEventListener('click',fn);return n;},
+ return {el,button:(label,fn,cls)=>{const n=el('button',cls,label);n.addEventListener('click',fn);return n;},
    svg:()=>el('svg'),textArea:value=>{const n=el('textarea');n.value=value;return n;},sectionTitle:el};
+}
+
+test('advanced API editors preserve JSON types and keep invalid raw drafts',()=>withUI(()=>{
+ const ui=fakeExtraEditorUI();
  const initial={include:{toggle:true,literal:'true',number:0,nested:{choice:[null,1]},multiline:'a\r\nb'},
    exclude:['stop'],headers:{'X-Demo':'local'}};
  const editor=createExtraParametersEditor(initial,ui,{onEdit(){},onHeaderEdit(){}});
@@ -2255,4 +2259,28 @@ test('advanced API editors preserve JSON types and keep invalid raw drafts',()=>
  byText('逐项编辑').fire('click');
  assert.equal(byText('逐项编辑').attrs['aria-pressed'],'true');
  assert.deepEqual(editor.read(),initial);
+}));
+
+
+test('cancelling an excluded parameter draft preserves existing chips and restores focus',()=>withUI(()=>{
+ const original={include:{enabled:true},exclude:['stop'],headers:{'X-Demo':'local'}};
+ const editor=createExtraParametersEditor(original,fakeExtraEditorUI(),{onEdit(){},onHeaderEdit(){}});
+ const add=find(editor.root,n=>n.tag==='button'&&n.textContent==='＋ 添加名称');
+ const byLabel=label=>find(editor.root,n=>n.attrs['aria-label']===label);
+ const input=byLabel('不发送的参数名');
+ const cancel=byLabel('取消添加不发送的参数');
+ let focused;
+ add.focus=()=>{focused=add;};input.focus=()=>{focused=input;};
+ assert.equal(cancel.parent.hidden,true);
+ for(const draft of ['', 'discard_me']){
+  add.fire('click');assert.equal(cancel.parent.hidden,false);assert.equal(focused,input);
+  input.value=draft;input.fire('input');
+  cancel.fire('click');assert.equal(cancel.parent.hidden,true);assert.equal(input.value,'');assert.equal(focused,add);
+  assert.deepEqual(editor.read(),original);
+ }
+ add.fire('click');input.value='top_k';input.fire('keydown',{key:'Enter'});
+ assert.equal(cancel.parent.hidden,true);assert.equal(focused,add);
+ assert.deepEqual(editor.read().exclude,['stop','top_k']);
+ byLabel('移除不发送的参数 top_k').fire('click');
+ assert.deepEqual(editor.read(),original);
 }));

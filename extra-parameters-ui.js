@@ -50,14 +50,15 @@ export function createExtraParametersEditor(initial,ui,{onEdit,onHeaderEdit}){
   };
   function group(parent,label,columns,list,addLabel,add,cls=''){
     const section=el('section','sm-extra-section'),head=el('div','sm-extra-section-head');
-    head.append(el('h3','',label),button('＋ '+addLabel,add,'sm-extra-add'));
+    const addButton=button('＋ '+addLabel,add,'sm-extra-add');
+    head.append(el('h3','',label),addButton);
     section.append(head);
     if(columns){
       const captions=el('div','sm-kv-row sm-extra-columns '+cls);
       captions.setAttribute('aria-hidden','true');captions.append(...columns.map(s=>el('span','',s)));
       section.append(captions);
     }
-    section.append(list);parent.append(section);return section;
+    section.append(list);parent.append(section);return addButton;
   }
   function addRow(header,key='',value=''){
     const rows=header?headerRows:bodyRows,list=header?headerList:bodyList;
@@ -127,15 +128,25 @@ export function createExtraParametersEditor(initial,ui,{onEdit,onHeaderEdit}){
       chip.append(el('span','',name),remove);return chip;
     }));
   }
+  function closeExcludeEntry(){
+    excludeInput.value='';excludeEntry.hidden=true;
+  }
   function commitExcludes(value){
     const entries=parseExcluded(value);
     if(!entries.length)return;
-    excluded.push(...entries);excludeInput.value='';excludeInput.hidden=true;drawChips();changed();
+    excluded.push(...entries);closeExcludeEntry();drawChips();changed();addExclude.focus?.();
   }
   group(structured,'请求参数',['参数名','类型','值'],bodyList,'添加参数',()=>{addRow(false).focus?.();changed();},'sm-kv-typed');
-  excludeInput=field('不发送的参数名');excludeInput.placeholder='输入名称，回车添加';excludeInput.hidden=true;
-  const exclusionList=el('div','sm-kv-list');exclusionList.append(chips,excludeInput);
-  group(structured,'不发送的参数',null,exclusionList,'添加名称',()=>{excludeInput.hidden=false;excludeInput.focus?.();});
+  const excludeEntry=el('div','sm-kv-row sm-exclude-entry');
+  excludeInput=field('不发送的参数名');excludeInput.placeholder='输入名称，回车添加';
+  const cancelExclude=removeButton('取消添加不发送的参数',()=>{
+    closeExcludeEntry();changed();addExclude.focus?.();
+  });
+  excludeEntry.append(excludeInput,cancelExclude);
+  const exclusionList=el('div','sm-kv-list');exclusionList.append(chips,excludeEntry);
+  const addExclude=group(structured,'不发送的参数',null,exclusionList,'添加名称',()=>{
+    excludeEntry.hidden=false;excludeInput.focus?.();
+  });
   excludeInput.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();commitExcludes(excludeInput.value);}});
   excludeInput.addEventListener('paste',e=>{
     const value=e.clipboardData?.getData('text/plain');
@@ -187,7 +198,7 @@ export function createExtraParametersEditor(initial,ui,{onEdit,onHeaderEdit}){
     bodyList.replaceChildren();bodyRows=[];headerList.replaceChildren();headerRows=[];
     for(const [key,val] of Object.entries(value.include||{}))addRow(false,key,val);
     for(const [key,val] of Object.entries(value.headers||{}))addRow(true,key,val);
-    excluded=[...(value.exclude||[])];excludeInput.value='';excludeInput.hidden=true;drawChips();syncColumns();
+    excluded=[...(value.exclude||[])];closeExcludeEntry();drawChips();syncColumns();
   }
   function assertBodyRoundTrip(value){
     if(JSON.stringify(read().include)!==JSON.stringify(value.include||{}))

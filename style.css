@@ -212,6 +212,7 @@
 .sm-extra .sm-kv-typed{grid-template-columns:minmax(0,1fr) minmax(84px,96px) minmax(0,1.4fr) 29px}
 .sm-extra .sm-extra-columns{color:var(--muted);font-size:11px;padding-inline:2px}
 .sm-extra .sm-kv-list:empty,.sm-extra .sm-extra-chips:empty{display:none}
+.sm-extra .sm-exclude-entry{grid-template-columns:minmax(0,1fr) 29px}
 .sm-extra-value{min-width:0}
 .sm-extra .sm-extra-boolean{display:flex;align-items:center;gap:8px;padding-block:0}
 .sm-extra .sm-switch-track{pointer-events:none}
