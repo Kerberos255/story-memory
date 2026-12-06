@@ -1,3 +1,4 @@
+import {chatScopeKey} from './chat-scope.js';
 import {defaultSettings,summaryTimeoutSeconds,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
 import {SummaryQueue} from './queue.js';
@@ -13,7 +14,7 @@ import {ensureStoryMemoryEntry} from './toolbar.js';
 // Pure private ST extension. No external scripts, analytics or dependencies.
 let ui,queue,vectorIndexer,failureNotifier,lastChat='',settings;
 let lastIndexedRevisionKey='';
-let lastInjection={chatId:'',text:'',at:0};
+let lastInjection={chatKey:'',text:'',at:0};
 let installedInjectionScope=null;
 let lastGenerationInjection=null;
 let knownChatMessages=[];
@@ -57,26 +58,26 @@ function saveSettings(next){
 function inject(preserveCurrent=false){
   const ctx=getContext();
   if(!ctx?.setExtensionPrompt)return;
-  const chatId=ctx.getCurrentChatId?.()||'',cfg=getSettings();
+  const chatKey=chatScopeKey(ctx),cfg=getSettings();
   const scope=ctx.chatMetadata;
   // Only a queue refresh in the same chat can retain previously checked content.
   // Settings, message edits and chat switches immediately invalidate old injection.
-  const preserve=preserveCurrent&&cfg.enabled&&chatId&&scope&&
-    chatId===lastInjection.chatId&&scope===installedInjectionScope;
+  const preserve=preserveCurrent&&cfg.enabled&&chatKey&&scope&&
+    chatKey===lastInjection.chatKey&&scope===installedInjectionScope;
   const revision=++injectionRevision;
   // IN_CHAT=1, depth=10000 inserts at the start of trimmed chat history.
   if(!preserve){
     ctx.setExtensionPrompt('story_memory_injection_v1','',1,10000,false,0,null);
-    lastInjection={chatId,text:'',at:Date.now()};
+    lastInjection={chatKey,text:'',at:Date.now()};
     installedInjectionScope=scope;
   }
   if(!cfg.enabled)return;
   void injectionTextWithinBudget(peekMemory(ctx),ctx.chat,cfg,[],[],
     text=>countTokens(ctx,text),null,ctx.name1).then(text=>{
     const live=getContext();
-    if(revision!==injectionRevision||chatId!==(live?.getCurrentChatId?.()||'')||scope!==live?.chatMetadata)return;
+    if(revision!==injectionRevision||chatKey!==chatScopeKey(live)||scope!==live?.chatMetadata)return;
     ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
-    lastInjection={chatId,text,at:Date.now()};
+    lastInjection={chatKey,text,at:Date.now()};
     installedInjectionScope=scope;
   }).catch(()=>{/* A tokenizer failure must never inject an unchecked archive. */});
 }
@@ -86,15 +87,15 @@ async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent){
     memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),null,ctx.name1);
   if(!isCurrent())return false;
   ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
-  lastInjection={chatId:ctx.getCurrentChatId?.()||'',text,at:Date.now()};
+  lastInjection={chatKey:chatScopeKey(ctx),text,at:Date.now()};
   installedInjectionScope=ctx.chatMetadata;
   lastGenerationInjection=lastInjection;
   return true;
 }
 function scheduleVectorWhenChanged(force=false){
-  const ctx=getContext();if(!ctx?.getCurrentChatId?.()||!vectorIndexer)return;
+  const ctx=getContext(),chatKey=chatScopeKey(ctx);if(!chatKey||!vectorIndexer)return;
   const memory=peekMemory(ctx);
-  const key=[ctx.groupId||'',ctx.characterId||'',ctx.getCurrentChatId(),memory.revision].join('|');
+  const key=JSON.stringify([chatKey,memory.revision]);
   if(force||key!==lastIndexedRevisionKey){
     lastIndexedRevisionKey=key;
     vectorIndexer.schedule();
@@ -113,10 +114,10 @@ function refreshQueueInjection(){
   // Keep the foreground write protected until the generation ends or stops.
   if(generationInjectionRevision&&generationInjectionRevision===injectionRevision)return;
   const ctx=getContext(),scope=ctx?.chatMetadata;
-  const chatId=ctx?.getCurrentChatId?.()||'',revision=peekMemory(ctx).revision;
+  const chatKey=chatScopeKey(ctx),revision=peekMemory(ctx).revision;
   const prev=lastQueueInjection;
-  if(!prev||prev.scope!==scope||prev.chatId!==chatId||prev.revision!==revision){
-    lastQueueInjection={scope,chatId,revision};
+  if(!prev||prev.scope!==scope||prev.chatKey!==chatKey||prev.revision!==revision){
+    lastQueueInjection={scope,chatKey,revision};
     inject(true);
   }
 }
@@ -131,10 +132,10 @@ function afterMemoryChanged(){
   // Capture cancellation before the async restore: drain can clear its
   // controller while saving the restored messages.
   const interrupted=queue?.abort?.signal.aborted, ctx=getContext();
-  const key=ctx?.getCurrentChatId?.(), scope=ctx?.chatMetadata;
+  const key=chatScopeKey(ctx), scope=ctx?.chatMetadata;
   void queue?.restoreStale().catch(()=>{}).finally(()=>{
     const live=getContext();
-    if(interrupted&&key===live?.getCurrentChatId?.()&&scope===live?.chatMetadata)queue.resume();
+    if(interrupted&&key===chatScopeKey(live)&&scope===live?.chatMetadata)queue.resume();
   });
 }
 function afterSourceChanged(eventName){
@@ -213,27 +214,30 @@ async function indexNow(){
   if(!vectorIndexer)throw Error('记忆索引未就绪');
   return vectorIndexer.rebuild();
 }
-async function onGeneration(){
-  const ctx=getContext(),cfg=getSettings();
-  if(!cfg.enabled||!ctx?.chat?.length)return;
-  await queue.restoreStale();
-  await queue.hideCompleted();
-  // New default is on: limit catch-up work per generation to prevent API bursts.
-  // Explicit manual backfills keep their own batch size.
-  if(cfg.autoSummary)queue.enqueueAutomatic(5);
+async function onGeneration(key,scope){
+  const current=()=>{
+    const live=getContext();
+    return key&&chatScopeKey(live)===key&&live?.chatMetadata===scope;
+  };
+  if(!getSettings().enabled||!current()||!getContext()?.chat?.length)return;
+  await queue.restoreStale(key);
+  if(!getSettings().enabled||!current())return;
+  await queue.hideCompleted(key);
+  // Limit automatic catch-up work and never let a delayed task switch chat.
+  if(current()&&getSettings().autoSummary)queue.enqueueAutomatic(5);
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
   if(skipsRecall(type))return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
-  const key=ctx.getCurrentChatId?.(),scope=ctx.chatMetadata,memory=peekMemory(ctx);
+  const key=chatScopeKey(ctx),scope=ctx.chatMetadata,memory=peekMemory(ctx);
   const revision=++injectionRevision;
   generationInjectionRevision=revision;
   const isCurrent=()=>{
     const live=getContext();
     return revision===injectionRevision&&revision===generationInjectionRevision&&
-      key===live?.getCurrentChatId?.()&&scope===live?.chatMetadata;
+      key===chatScopeKey(live)&&scope===live?.chatMetadata;
   };
   let installed=false;
   try{
@@ -326,17 +330,26 @@ function init(){
     },
     sourcePreview:(ctx,memory,key,limit,offset)=>sourcePreview(ctx,memory,key,limit,offset)});
   failureNotifier=new SummaryFailureNotifier(()=>ui?.showFailures?.());
-  lastChat=ctx.getCurrentChatId?.()||'';
+  lastChat=chatScopeKey(ctx);
   rememberChatMessages();
-  const onChatChanged=()=>{const now=getContext()?.getCurrentChatId?.()||'';if(now!==lastChat){lastChat=now;queue.cancel();vectorIndexer.cancel();lastIndexedRevisionKey='';ui?.resetChatView?.();}rememberChatMessages();scheduleVectorWhenChanged();inject();ui?.refresh();refreshButtonStatus();
-    void queue.restoreStale().catch(()=>{}).finally(()=>{queue.resume();notifyFailures();});
+  const onChatChanged=()=>{
+    const live=getContext(),now=chatScopeKey(live);
+    if(now!==lastChat){
+      lastChat=now;lastGenerationInjection=null;
+      queue.cancel(false);vectorIndexer.cancel();lastIndexedRevisionKey='';ui?.resetChatView?.();
+    }
+    rememberChatMessages();scheduleVectorWhenChanged();inject();ui?.refresh();refreshButtonStatus();
+    void queue.restoreStale(now).catch(()=>{}).finally(()=>{
+      if(now===chatScopeKey(getContext())){queue.resume();notifyFailures();}
+    });
   };
   ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED,onChatChanged);
   ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED,()=>{
     releaseGenerationInjection();
     rememberChatMessages();
     // Short delay lets the host finish persisting the final AI message.
-    setTimeout(()=>void onGeneration(),500);
+    const live=getContext(), key=chatScopeKey(live), scope=live?.chatMetadata;
+    setTimeout(()=>void onGeneration(key,scope),500);
   });
   if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,releaseGenerationInjection);
   if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,(type,_options,dryRun)=>{

@@ -738,6 +738,85 @@ test('deleting a source user turn drops affected leaf and its ancestor without p
   assert.equal(moved.chapters.length,0,'ancestor involving removed source must be pruned');
 });
 
+test('repeated raw deletions keep surviving explicit links, alias targets and locked correction sources',async()=>{
+  const {mergeEntities,unmergeEntity}=await import('../core.js');
+  const chat=['引子','序章','获得木钥匙','获得旧钥匙','把木钥匙放到墙边']
+    .map(mes=>({is_user:false,mes}));
+  const put=(m,i,rows)=>commitLeaf(m,i,messageFingerprint(chat[i]),event(chat[i].mes,rows),userFingerprint(chat,i));
+  let memory=put(freshMemory(),2,[{op:'add',name:'木钥匙',location:'手中'}]);
+  memory=put(memory,3,[{op:'add',name:'旧钥匙',description:'有划痕'}]);
+  const [target,alias]=deriveState(memory,chat).items.map(x=>x.entity_id);
+  memory=mergeEntities(memory,chat,'items',alias,target);
+  memory=put(memory,4,[{op:'update',name:'木钥匙',entity_id:target,location:'墙边',owner:'旅人'}]);
+  memory=correctEntity(memory,chat,'items',target,{location:'窗台'},{location:true});
+  const original=structuredClone(memory);
+  const once=rebaseDeletedMessages(memory,chat,chat.slice(1));
+  const twice=rebaseDeletedMessages(once,chat.slice(1),chat.slice(2));
+  for(const [removed,rebound] of [[1,once],[2,twice]]){
+    const currentChat=chat.slice(removed);
+    const state=deriveState(rebound,currentChat);
+    assert.equal(state.ambiguities.items.length,0);
+    assert.equal(state.items.length,1);
+    const [key]=state.items,id=target.replace(':2:',':'+(2-removed)+':');
+    assert.equal(key.entity_id,id);
+    assert.equal(key.owner,'旅人','the explicit update still resolves the entity');
+    assert.equal(key.location,'窗台');
+    assert.deepEqual(key.lockedFields,['location']);
+    assert.deepEqual(key.fieldVersions.location.at(-1),{
+      value:'墙边',validFromFloor:4-removed,validToFloor:null,evidence:'',evidenceStatus:'missing'});
+    assert.equal(rebound.entityAliases.items['旧钥匙'].targetId,id);
+    assert.equal(rebound.entityCorrections.items[id].sources.location,4-removed);
+    assert.equal(rebound.leaves[4-removed].delta.items[0].entity_id,id);
+    assert.equal(deriveState(unmergeEntity(rebound,'items','旧钥匙'),currentChat).items.length,2);
+  }
+  assert.deepEqual(memory,original,'the rebase must not mutate its input or old references');
+});
+
+test('deleted entity origin cannot transfer a lock, alias or explicit reaction to a re-used index',async()=>{
+  const {mergeEntities}=await import('../core.js');
+  const chat=['得到门把手','得到旧木钥匙','旧钥匙被替换','提及旧钥匙']
+    .map(mes=>({is_user:false,mes}));
+  const put=(m,i,rows)=>commitLeaf(m,i,messageFingerprint(chat[i]),event(chat[i].mes,rows),userFingerprint(chat,i));
+  let memory=put(freshMemory(),0,[{op:'add',name:'门把手',status:'独立'}]);
+  memory=put(memory,1,[{op:'add',name:'木钥匙',location:'手中'}]);
+  const [alias,target]=deriveState(memory,chat).items.map(x=>x.entity_id);
+  memory=mergeEntities(memory,chat,'items',alias,target);
+  memory=correctEntity(memory,chat,'items',target,{location:'窗台'},{location:true});
+  memory=put(memory,2,[{op:'remove',name:'木钥匙',entity_id:target},{op:'add',name:'木钥匙',location:'桌边'}]);
+  memory=put(memory,3,[{op:'update',name:'木钥匙',entity_id:target,location:'门外'}]);
+  const currentChat=chat.filter((_,i)=>i!==1),moved=rebaseDeletedMessages(memory,chat,currentChat);
+  const state=deriveState(moved,currentChat);
+  const replacement=state.items.find(x=>x.name==='木钥匙');
+  assert.equal(replacement.entity_id,target,'the new object numerically re-uses the former ID');
+  assert.equal(replacement.location,'桌边');
+  assert.equal(replacement.manualCorrection,undefined);
+  assert.equal(moved.entityCorrections.items[target],undefined);
+  assert.equal(moved.entityAliases.items['门把手'],undefined);
+  assert.ok(state.items.some(x=>x.name==='门把手'));
+  assert.equal(moved.leaves[2].delta.items.length,0,'late orphan must not link to new object');
+  assert.equal(moved.leaves[2].summary,'提及旧钥匙','only the orphaned entity reference is dropped');
+});
+
+test('deleting correction evidence preserves manual values but not against later unlocked facts',()=>{
+  const chat=['拿到木钥匙','放木钥匙上桌','再把钥匙收到包里'].map(mes=>({is_user:false,mes}));
+  const put=(m,i,rows)=>commitLeaf(m,i,messageFingerprint(chat[i]),event(chat[i].mes,rows),userFingerprint(chat,i));
+  let memory=put(freshMemory(),0,[{op:'add',name:'木钥匙',location:'手中',owner:'旅人'}]);
+  const id=deriveState(memory,chat).items[0].entity_id;
+  memory=put(memory,1,[{op:'update',name:'木钥匙',entity_id:id,location:'桌上',owner:'队友'}]);
+  memory=correctEntity(memory,chat,'items',id,{location:'窗台',owner:'同伴'},{location:true});
+  const moved=rebaseDeletedMessages(memory,chat,[chat[0]]);
+  assert.deepEqual(moved.entityCorrections.items[id].sources,{location:0,owner:0});
+  const [kept]=deriveState(moved,[chat[0]]).items;
+  assert.equal(kept.location,'窗台');
+  assert.equal(kept.owner,'同伴');
+  memory=put(memory,2,[{op:'update',name:'木钥匙',entity_id:id,location:'包里',owner:'新人'}]);
+  const remaining=[chat[0],chat[2]];
+  const [after]=deriveState(rebaseDeletedMessages(memory,chat,remaining),remaining).items;
+  assert.equal(after.location,'窗台');
+  assert.deepEqual(after.lockConflicts,[{field:'location',floor:1,extracted:'包里'}]);
+  assert.equal(after.owner,'新人','unlocked override yields to newer surviving evidence');
+});
+
 
 test('field validity windows are derived from evidence-backed Delta and retire at removal',()=>{
   const chat=[

@@ -1,3 +1,4 @@
+import {chatScopeKey} from '../chat-scope.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountUI} from '../ui.js';
@@ -1146,7 +1147,7 @@ test('injection viewer distinguishes simulated content from last generation subm
   const ctx={chat:[{is_user:false,mes:'旧城剧情'}],chatMetadata:{},getCurrentChatId:()=> 'snapshot-preview'};
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(ctx.chat[0]),normalizeDelta({summary:'旧城剧情摘要'}));
   const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
-    lastInjection:()=>({chatId:'snapshot-preview',text:'【实际提交】\n过去的剧情摘要',at:Date.now()}),
+    lastInjection:()=>({chatKey:chatScopeKey(ctx),text:'【实际提交】\n过去的剧情摘要',at:Date.now()}),
     queue:{busy:false,enqueueMissing(){}},previewHistory:()=>[]});
   view.open();const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
@@ -1879,7 +1880,7 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
   const ctx={chat,getCurrentChatId:()=> 'focus-cycle'};
   const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
     queue:{busy:false,enqueueMissing(){}},sourcePreview:()=>[{index:0,text:'原文甲'}],
-    lastInjection:()=>({chatId:'focus-cycle',text:'上轮记忆'})});
+    lastInjection:()=>({chatKey:chatScopeKey(ctx),text:'上轮记忆'})});
   view.open();const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.tag==='button'&&x.textContent==='查看原文').fire('click');
   let overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
@@ -2003,7 +2004,7 @@ test('sending preview uses a compact scrollable reader without resizing or trunc
     normalizeDelta({summary:longText}));
   const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
     queue:{busy:false,enqueueMissing(){}},previewHistory:()=>[],
-    lastInjection:()=>({chatId:'compact-preview',text:longText,at:Date.now()})});
+    lastInjection:()=>({chatKey:chatScopeKey(ctx),text:longText,at:Date.now()})});
   view.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
@@ -2290,4 +2291,61 @@ test('cancelling an excluded parameter draft preserves existing chips and restor
  assert.deepEqual(editor.read().exclude,['stop','top_k']);
  byLabel('移除不发送的参数 top_k').fire('click');
  assert.deepEqual(editor.read(),original);
+}));
+
+test('same-tab settings preview uses the updated saved draft and keep-recent control',()=>withUI(body=>{
+ const ctx={chat:[{is_user:false,mes:'较早原文'},{is_user:false,mes:'最近原文'}],getCurrentChatId:()=> 'settings-preview'};
+ const memory=commitLeaf(freshMemory(),1,messageFingerprint(ctx.chat[1]),normalizeDelta({summary:'当前独特摘要'}));
+ let cfg=defaultSettings(),observed;
+ cfg.summary.keepRecent=1;cfg.autoSummary=false;
+ const view=mountUI({context:()=>ctx,memory:()=>memory,settings:()=>cfg,saveSettings:next=>{cfg=next;},
+   previewHistory:(_ctx,_memory,options)=>{observed=options;return [];},queue:{busy:false}});
+ view.open();const dialog=body.children[0].shadow.children[1],btn=s=>find(dialog,x=>x.tag==='button'&&x.textContent===s);
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ const input=find(dialog,x=>x.attrs['aria-label']==='保留正文（AI 楼层）');
+ btn('预览发送内容').fire('click');assert.equal(observed.summary.keepRecent,1);
+ btn('关闭').fire('click');
+ // Exercise the same mounted controls after a successful save.
+ input.value='0';btn('保存设置').fire('click');assert.equal(cfg.summary.keepRecent,0);
+ btn('预览发送内容').fire('click');assert.equal(observed.summary.keepRecent,0);
+ assert.match(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,/当前独特摘要/);
+}));
+
+test('saving main settings leaves the private API editor draft visibly unsaved',()=>withUI(body=>{
+ const ctx={chat:[],getCurrentChatId:()=> 'settings-extra-draft'};
+ let cfg=defaultSettings();
+ cfg.api={...cfg.api,mode:'custom',url:'https://local.invalid/v1',model:'fixture',include:{stable:1}};
+ const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,saveSettings:next=>{cfg=next;},
+   queue:{busy:false}});
+ view.open();const dialog=body.children[0].shadow.children[1],btn=s=>find(dialog,x=>x.tag==='button'&&x.textContent===s);
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ btn('原始格式').fire('click');
+ const draft=find(dialog,x=>x.attrs['aria-label']==='请求参数（原始格式）');
+ const mode=find(dialog,x=>x.id==='sm-summary-api-mode');
+ const status=find(dialog,x=>x.className==='sm-settings-save-status');
+ draft.value='{"stable":2}';draft.fire('input');
+ mode.value='main';mode.fire('change');btn('保存设置').fire('click');
+ assert.equal(cfg.api.mode,'main');assert.deepEqual(cfg.api.include,{stable:1});
+ assert.match(status.textContent,/副 API 附加参数未保存/);
+ mode.value='custom';mode.fire('change');
+ find(dialog,x=>x.className==='sm-settings').fire('change',{target:mode});
+ assert.equal(draft.value,'{"stable":2}');assert.match(status.textContent,/有未保存修改/);
+ btn('保存设置').fire('click');
+ assert.deepEqual(cfg.api.include,{stable:2});
+ assert.equal(status.textContent,'所有修改已保存');
+}));
+
+test('switching chat clears the open old preview and does not show its snapshot for another owner',()=>withUI(body=>{
+ const ctx={chat:[],getCurrentChatId:()=> '同名',characterId:0};
+ const priorKey=chatScopeKey(ctx);
+ const view=mountUI({context:()=>ctx,memory:freshMemory,settings:defaultSettings,
+   lastInjection:()=>({chatKey:priorKey,text:'前一段测试摘要',at:Date.now()}),queue:{busy:false}});
+ view.open();const dialog=body.children[0].shadow.children[1],btn=s=>find(dialog,x=>x.tag==='button'&&x.textContent===s);
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ btn('预览发送内容').fire('click');
+ assert.ok(btn('查看上轮提交给酒馆的记忆'));
+ ctx.characterId=1;view.resetChatView();
+ assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
+ btn('预览发送内容').fire('click');
+ assert.equal(btn('查看上轮提交给酒馆的记忆'),undefined);
 }));

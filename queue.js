@@ -1,3 +1,4 @@
+import {chatScopeKey} from './chat-scope.js';
 import {ApiFault} from './api.js';
 import {summarizeFloor,summarizeChapter} from './summary-workflow.js';
 import {peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression} from './core.js';
@@ -12,7 +13,7 @@ export class SummaryQueue{
     this.activeJob=null;this.retryTimer=null;this.chapterRetryBusy=false;
   }
   get activeIndex(){return this.activeJob?.key===this.currentKey()&&!this.abort?.signal.aborted?this.activeJob.index:null;}
-  currentKey(){return this.getContext()?.getCurrentChatId?.()||'';}
+  currentKey(){return chatScopeKey(this.getContext());}
   cancel(notify=true){
     this.jobs=[];this.abort?.abort();
     if(this.retryTimer!==null)clearTimeout(this.retryTimer);

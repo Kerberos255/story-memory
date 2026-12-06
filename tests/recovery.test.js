@@ -212,7 +212,7 @@ test('failed chapter compression reports an error and manual retry preserves all
   };
   const q=new SummaryQueue(()=>ctx,()=>cfg,()=>{});
   try{
-    await q.maybeChapter(ctx.getCurrentChatId());
+    await q.maybeChapter(q.currentKey());
     const interrupted=readMemory(ctx);
     assert.equal(interrupted.chapters.length,0);
     assert.equal(Object.keys(interrupted.leaves).length,12,'failure does not delete source leaves');

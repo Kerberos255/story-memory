@@ -1,3 +1,4 @@
+import {chatScopeKey} from './chat-scope.js';
 import {defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
@@ -95,10 +96,10 @@ function settingNumber(input,label,min,max,{integer=true,optional=false}={}){
   return value;
 }
 
-function settingsFormSnapshot(root,extra){
+function settingsFormSnapshot(root){
   const entries=[];
   const visit=node=>{
-    if(node?.getAttribute?.('data-sm-extra-editor')===''){entries.push(extra.snapshot());return;}
+    if(node?.getAttribute?.('data-sm-extra-editor')==='')return;
     const tag=String(node?.tagName||node?.tag||'').toLowerCase();
     const aria=node?.getAttribute?.('aria-label')||node?.attrs?.['aria-label'];
     if(['input','textarea','select'].includes(tag)&&aria!=='选择摘要模型'){
@@ -995,7 +996,7 @@ export function mountUI(api){
     else vectorStatusField.textContent='索引状态：已完成本轮同步'+(info.lastCount?' · 最近更新 '+info.lastCount+' 条':'');
   }
   function renderSettings(){
-    const cfg=settingsDraft||api.settings();
+    let cfg=settingsDraft||api.settings();
     title('设置','管理摘要渠道、记忆整理和召回方式');
     const box=el('section','sm-settings'),main=el('div','sm-setting-global');
     const enabled=switchRow('启用剧情记忆',cfg.enabled,'控制剧情整理、记忆检索和发送');
@@ -1194,11 +1195,15 @@ export function mountUI(api){
       '默认 16,000；只限制每轮注入的剧情记忆，不包含聊天、预设和世界书。小上下文模型建议适当调低。');
     budget.input.min='400';budget.input.max='18000';budget.input.step='1';
     const previewButton=button('预览发送内容',()=>{
-      let budgetValue;
-      try{budgetValue=settingNumber(budget.input,'记忆长度上限',400,18000);}
+      let budgetValue,recentValue;
+      try{
+        budgetValue=settingNumber(budget.input,'记忆长度上限',400,18000);
+        recentValue=settingNumber(recent.input,'保留正文',0,50);
+      }
       catch(e){showNotice(e.message);return;}
       const previewCfg=structuredClone(cfg);
       previewCfg.enabled=enabled.input.checked;
+      previewCfg.summary.keepRecent=recentValue;
       for(const [key,value] of flags)previewCfg.injection[key]=value.input.checked;
       previewCfg.injection.budget=budgetValue;
       previewCfg.retrieval={...previewCfg.retrieval,enabled:retrievalEnabled.input.checked,
@@ -1394,7 +1399,9 @@ export function mountUI(api){
         }
         delete next.api.secretId;delete next.vector.source;
         api.saveSettings(next);
-        settingsDraft=null;settingsBaseline=settingsFormSnapshot(box,extraEditor);dirtyEditor=false;
+        cfg=next;settingsDraft=null;settingsBaseline=settingsFormSnapshot(box);
+        if(next.api.mode==='custom')extraBaseline=extraEditor.snapshot();
+        dirtyEditor=false;
         draftNote?.remove();draftNote=null;updateSaveBar();
         showSaveSuccess();
       }catch(e){showNotice('保存失败：'+e.message);}
@@ -1428,12 +1435,15 @@ export function mountUI(api){
     if(settingsDraft){draftNote=el('p','sm-settings-draft-note','已填入默认设置，点击「保存设置」后才会生效。');box.append(draftNote);}
     const saveState=el('span','sm-settings-save-status','所有修改已保存');
     saveBar.append(saveState,reset,save);box.append(saveBar);body.append(box);
-    let settingsBaseline=settingsFormSnapshot(box,extraEditor);
-    settingsReadDirty=()=>Boolean(settingsDraft)||settingsFormSnapshot(box,extraEditor)!==settingsBaseline;
+    let settingsBaseline=settingsFormSnapshot(box),extraBaseline=extraEditor.snapshot();
+    const formChanged=()=>Boolean(settingsDraft)||settingsFormSnapshot(box)!==settingsBaseline;
+    const extraChanged=()=>extraEditor.snapshot()!==extraBaseline;
+    settingsReadDirty=()=>formChanged()||extraChanged();
     function updateSaveBar(){
-      const changed=settingsReadDirty();
+      const formDirty=formChanged(),changed=formDirty||extraChanged();
       saveBar.classList.toggle('is-dirty',changed);
-      saveState.textContent=changed?'● 有未保存修改':'所有修改已保存';
+      saveState.textContent=!changed?'所有修改已保存':mode.value==='main'&&!formDirty
+        ?'● 副 API 附加参数未保存':'● 有未保存修改';
     }
     box.addEventListener('input',updateSaveBar);
     box.addEventListener('change',updateSaveBar);
@@ -1480,7 +1490,7 @@ export function mountUI(api){
     const usage={};
     const result=canSimulate?injectionText(memory,ctx?.chat||[],cfg,[],recalled,usage,null,ctx?.name1||''):'';
     const snapshot=api.lastInjection?.();
-    const hasSnapshot=Boolean(snapshot?.chatId&&snapshot.chatId===ctx?.getCurrentChatId?.());
+    const hasSnapshot=Boolean(snapshot?.chatKey&&snapshot.chatKey===chatScopeKey(ctx));
     const overlay=el('div','sm-record-modal-overlay');
     const panel=el('section','sm-record-modal sm-preview-modal sm-injection-modal');
     recordOverlay=overlay;
@@ -1657,6 +1667,7 @@ export function mountUI(api){
     showFailures(){
     page='summaries';pendingView.expanded='failed';pendingView.all=false;open(true);
   },resetChatView(){
+    closeRecordModal(false);
     timelineView='floor';timelineQuery='';cursors.floor={};cursors.chapter={};dirtyEditor=false;
     openDetails.clear();entityTabs.clear();showCompletedMetrics=false;
     if(timelineSearchTimer!==null){clearTimeout(timelineSearchTimer);timelineSearchTimer=null;}

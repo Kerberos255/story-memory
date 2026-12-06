@@ -313,11 +313,11 @@ test('deleting a covered AI message restores its orphaned hidden user input',asy
   assert.equal(ctx.chat[0].extra.story_memory_hidden,undefined);
 });
 
-test('cancelled host summary releases the queue, rejects overlap, and ignores the late result',async()=>{
+test('same-named chats under different owners release the queue without overlapping host requests',async()=>{
  const f=fixture(),oldFetch=globalThis.fetch;let hostCalls=0,customCalls=0,finishOld;
  const makeSummary=summary=>JSON.stringify({summary});
  const oldMetadata=f.ctx.chatMetadata,oldChat=f.ctx.chat;
- f.settings.api.mode='main';f.settings.autoSummary=false;
+ f.settings.api.mode='main';f.settings.autoSummary=false;f.ctx.characterId=0;
  f.ctx.generateRaw=()=>{
    hostCalls++;
    return hostCalls===1?new Promise(resolve=>{finishOld=resolve;}):Promise.resolve(makeSummary('新聊天主摘要'));
@@ -331,9 +331,9 @@ test('cancelled host summary releases the queue, rejects overlap, and ignores th
    q.enqueue([1]);await Promise.resolve();
    assert.equal(hostCalls,1);
    assert.equal(oldMetadata.story_memory_v1.tasks[1].status,'running');
-   f.setChatId('chat-2');f.ctx.chatMetadata={};f.ctx.chat=structuredClone(oldChat);
+   f.ctx.characterId=1;f.ctx.chatMetadata={};f.ctx.chat=structuredClone(oldChat);
    f.ctx.chat[1].mes='这是新聊天同楼层的正文';
-   q.cancel(false);q.enqueue([1]);
+   q.enqueue([1]);
    await idle(q);
    assert.equal(hostCalls,1,'one host request at a time, even after switching chats');
    assert.equal(readMemory(f.ctx).tasks[1].code,'main_api_busy');
@@ -345,7 +345,7 @@ test('cancelled host summary releases the queue, rejects overlap, and ignores th
    assert.equal(readMemory(f.ctx).leaves[1].summary,'新聊天副摘要');
    assert.equal(oldMetadata.story_memory_v1.leaves[1],undefined);
 
-   f.setChatId('chat-1');f.ctx.chatMetadata=oldMetadata;f.ctx.chat=oldChat;
+   f.ctx.characterId=0;f.ctx.chatMetadata=oldMetadata;f.ctx.chat=oldChat;
    f.settings.api.mode='main';q.cancel(false);q.resume();
    assert.equal(readMemory(f.ctx).tasks[1].status,'failed');
    assert.equal(readMemory(f.ctx).tasks[1].code,'interrupted');

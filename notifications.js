@@ -1,3 +1,4 @@
+import {chatScopeKey} from './chat-scope.js';
 import {pendingFloors,taskForFloor,hashText} from './core.js';
 
 export function actionableSummaryFailures(ctx,memory){
@@ -9,7 +10,7 @@ export function actionableSummaryFailures(ctx,memory){
 export class SummaryFailureNotifier{
   constructor(onOpen){this.onOpen=onOpen;this.seen=new Map();}
   notify(ctx,memory,toastr){
-    const chatId=ctx?.getCurrentChatId?.();
+    const chatId=chatScopeKey(ctx);
     if(!chatId)return;
     const key='story-memory-toast-v1:'+hashText(String(chatId));
     const failures=actionableSummaryFailures(ctx,memory);

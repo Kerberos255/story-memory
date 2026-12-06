@@ -102,16 +102,65 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
   for(let i=0;i<chat.length;i++)if(chat[i]&&typeof chat[i]==='object')at.set(chat[i],i);
   const next={...memory,leaves:{},skippedFloors:{},chapters:[],tasks:{},skippedPlans:[],
     revision:(Number(memory.revision)||0)+1};
-  const ids=new Map();
+  const movedFloors=new Map();
   for(const [key,leaf] of Object.entries(memory.leaves||{})){
     const old=Number(key),index=at.get(previousChat[old]);
     if(!Number.isInteger(old)||!Number.isInteger(index)||!leaf||next.leaves[index])continue;
     if(leaf.fingerprint!==messageFingerprint(chat[index]))continue;
     if(leaf.userFingerprint&&leaf.userFingerprint!==userFingerprint(chat,index))continue;
-    const oldId='floor:'+old,newId='floor:'+index;
-    ids.set(oldId,newId);
-    next.leaves[index]={...leaf,id:newId,sourceIndex:index};
+    movedFloors.set(old,index);
+    next.leaves[index]={...leaf,id:'floor:'+index,sourceIndex:index};
   }
+  const moveEntityId=(kind,id)=>{
+    const match=typeof id==='string'&&id.match(entityIdPattern);
+    if(!match||match[1]!==kind)return null;
+    const old=Number(match[2]);
+    if(String(old)!==match[2])return null;
+    const moved=movedFloors.get(old);
+    return moved===undefined?null:kind+':'+moved+':'+match[3];
+  };
+  // Move only references to surviving source summaries. An older ID must not
+  // attach to an unrelated occurrence that slid into the vacated floor.
+  for(const leaf of Object.values(next.leaves)){
+    if(!leaf.delta)continue;
+    const delta={...leaf.delta};
+    let changed=false;
+    for(const kind of entityKinds){
+      if(!Array.isArray(delta[kind])||!delta[kind].some(row=>row?.entity_id))continue;
+      delta[kind]=delta[kind].flatMap(row=>{
+        if(!row?.entity_id)return [row];
+        const id=moveEntityId(kind,row.entity_id);
+        if(!id){changed=true;return [];}
+        if(id===row.entity_id)return [row];
+        changed=true;return [{...row,entity_id:id}];
+      });
+    }
+    if(changed)leaf.delta=delta;
+  }
+  // A manual field remains valid as of the same point in the story on deletion
+  // of its evidence floor: use the last surviving preceding summary boundary.
+  const sourceBoundaries=[];
+  let through=-1;
+  if(Object.values(memory.entityCorrections||{}).some(group=>Object.keys(group||{}).length)){
+    for(let old=0;old<previousChat.length;old++){
+      if(movedFloors.has(old))through=movedFloors.get(old);
+      sourceBoundaries.push(through);
+    }
+  }
+  next.entityCorrections=Object.fromEntries(Object.entries(memory.entityCorrections||{}).map(([kind,group])=>
+    [kind,Object.fromEntries(Object.entries(group||{}).flatMap(([id,correction])=>{
+      const moved=moveEntityId(kind,id);
+      if(!moved||!correction)return [];
+      const sources=Object.fromEntries(Object.entries(correction.sources||{}).map(([field,old])=>
+        [field,Number.isInteger(old)?(sourceBoundaries[old]??-1):old]));
+      return [[moved,{...correction,sources}]];
+    }))]));
+  next.entityAliases=Object.fromEntries(Object.entries(memory.entityAliases||{}).map(([kind,group])=>
+    [kind,Object.fromEntries(Object.entries(group||{}).flatMap(([name,rule])=>{
+      if(!rule?.targetId)return [[name,rule]];
+      const targetId=moveEntityId(kind,rule.targetId);
+      return targetId?[[name,{...rule,targetId}]]:[];
+    }))]));
   for(const [key,skip] of Object.entries(memory.skippedFloors||{})){
     const old=Number(key),index=at.get(previousChat[old]);
     if(!Number.isInteger(index)||!skip||next.skippedFloors[index])continue;
@@ -122,7 +171,13 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
   const kept=new Set();
   for(const chapter of memory.chapters||[]){
     if(!Array.isArray(chapter.children)||!chapter.children.length)continue;
-    const children=chapter.children.map(id=>id.startsWith('floor:')?ids.get(id):id);
+    const children=chapter.children.map(id=>{
+      if(!id.startsWith('floor:'))return id;
+      const old=Number(id.slice(6));
+      if(id!=='floor:'+old)return null;
+      const index=movedFloors.get(old);
+      return index===undefined?null:'floor:'+index;
+    });
     if(children.some(id=>!id))continue;
     if(chapter.children.some((old,i)=>!old.startsWith('floor:')&&!kept.has(children[i])))continue;
     next.chapters.push({...chapter,children});kept.add(chapter.id);
@@ -189,7 +244,7 @@ export function normalizeDelta(raw,sourceText='',enabledKinds=null) {
       const name=cleanString(item.name,120);
       if(!name)continue;
       const out={op,name};
-      if(typeof item.entity_id==='string'&&/^(?:items|scenes|characters|plans):\d+:[a-f0-9]{8}$/.test(item.entity_id))out.entity_id=item.entity_id;
+      if(typeof item.entity_id==='string'&&entityIdPattern.test(item.entity_id))out.entity_id=item.entity_id;
       for(const key of ['description','location','owner','status','relationship','time','kind']) {
         const value=cleanString(item[key],600);if(value)out[key]=value;
       }
@@ -351,6 +406,7 @@ export function validChapters(memory,chat){
 }
 
 const entityKinds=['items','scenes','characters','plans'];
+const entityIdPattern=/^(items|scenes|characters|plans):(\d+):([a-f0-9]{8})$/;
 export const entityNameKey=name=>String(name||'').normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g,'');
 function canonicalEntity(memory,kind,name){
   const rules=memory.entityAliases?.[kind]||{};

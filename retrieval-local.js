@@ -1,3 +1,4 @@
+import {chatScopeKey} from './chat-scope.js';
 // Local search index and source tracing. Kept in memory and rebuilt from chat metadata.
 import {META_KEY,leafValid,validChapters,floorUserMessages,deriveState} from './core.js';
 
@@ -18,10 +19,6 @@ const ngram=(text)=>{
   return [...result].slice(0,250);
 };
 export const searchTerms=text=>ngram(String(text||'').slice(-1100));
-function scope(ctx){
-  const id=ctx?.getCurrentChatId?.();
-  return id?[ctx.groupId||'',ctx.characterId||'',id].join('|'):'';
-}
 function content(row,kind){
   if(kind==='chapter')return String(row.summary||'');
   const details=[];
@@ -126,7 +123,7 @@ function reconcile(previous,memory,chat,chatSignature){
   return index;
 }
 export function searchIndex(ctx,memory){
-  const key=scope(ctx),source=ctx?.chatMetadata?.[META_KEY]||memory,chat=ctx?.chat||[];
+  const key=chatScopeKey(ctx),source=ctx?.chatMetadata?.[META_KEY]||memory,chat=ctx?.chat||[];
   const signature=validSourceSignature(source,chat);
   if(!key)return reconcile(null,source,chat,signature);
   const existing=snapshots.get(key);
