@@ -312,3 +312,45 @@ test('deleting a covered AI message restores its orphaned hidden user input',asy
   assert.equal(ctx.chat[0].is_system,false);
   assert.equal(ctx.chat[0].extra.story_memory_hidden,undefined);
 });
+
+test('cancelled host summary releases the queue, rejects overlap, and ignores the late result',async()=>{
+ const f=fixture(),oldFetch=globalThis.fetch;let hostCalls=0,customCalls=0,finishOld;
+ const makeSummary=summary=>JSON.stringify({summary});
+ const oldMetadata=f.ctx.chatMetadata,oldChat=f.ctx.chat;
+ f.settings.api.mode='main';f.settings.autoSummary=false;
+ f.ctx.generateRaw=()=>{
+   hostCalls++;
+   return hostCalls===1?new Promise(resolve=>{finishOld=resolve;}):Promise.resolve(makeSummary('新聊天主摘要'));
+ };
+ globalThis.fetch=async()=>{
+   customCalls++;
+   return {ok:true,json:async()=>({choices:[{message:{content:makeSummary('新聊天副摘要')}}]})};
+ };
+ const q=new SummaryQueue(()=>f.ctx,()=>f.settings,()=>{});
+ try{
+   q.enqueue([1]);await Promise.resolve();
+   assert.equal(hostCalls,1);
+   assert.equal(oldMetadata.story_memory_v1.tasks[1].status,'running');
+   f.setChatId('chat-2');f.ctx.chatMetadata={};f.ctx.chat=structuredClone(oldChat);
+   f.ctx.chat[1].mes='这是新聊天同楼层的正文';
+   q.cancel(false);q.enqueue([1]);
+   await idle(q);
+   assert.equal(hostCalls,1,'one host request at a time, even after switching chats');
+   assert.equal(readMemory(f.ctx).tasks[1].code,'main_api_busy');
+   assert.equal(readMemory(f.ctx).tasks[1].status,'failed');
+   f.settings.api.mode='custom';q.enqueue([1]);await idle(q);
+   assert.equal(customCalls,1);
+   assert.equal(readMemory(f.ctx).leaves[1].summary,'新聊天副摘要');
+   finishOld(makeSummary('旧聊天迟到摘要'));await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(readMemory(f.ctx).leaves[1].summary,'新聊天副摘要');
+   assert.equal(oldMetadata.story_memory_v1.leaves[1],undefined);
+
+   f.setChatId('chat-1');f.ctx.chatMetadata=oldMetadata;f.ctx.chat=oldChat;
+   f.settings.api.mode='main';q.cancel(false);q.resume();
+   assert.equal(readMemory(f.ctx).tasks[1].status,'failed');
+   assert.equal(readMemory(f.ctx).tasks[1].code,'interrupted');
+   q.enqueue([1]);await idle(q);
+   assert.equal(hostCalls,2,'host slot is reusable once old generation settles');
+   assert.equal(readMemory(f.ctx).leaves[1].summary,'新聊天主摘要');
+ }finally{finishOld?.(makeSummary('清理'));globalThis.fetch=oldFetch;}
+});

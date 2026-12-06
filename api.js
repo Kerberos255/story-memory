@@ -117,6 +117,29 @@ export function mainApiError(error){
     return new ApiFault('主 API 网络连接失败',502,'network_error');
   return new ApiFault('主 API 生成失败，请检查当前连接和提示词',422,'main_api_error');
 }
+// generateRaw owns its cancellation and can temporarily change host generation
+// settings. Do not stop the whole host or run two plugin calls concurrently.
+let mainRequest=null;
+async function callMainApi(ctx,options,signal){
+  const cancelled=()=>new ApiFault('请求已取消',0,'cancelled');
+  if(signal?.aborted)throw cancelled();
+  if(mainRequest)throw new ApiFault('上一条主 API 请求仍在酒馆运行，请等它结束后重试',0,'main_api_busy');
+  const request=Promise.resolve().then(()=>{
+    if(signal?.aborted)throw cancelled();
+    return ctx.generateRaw(options);
+  }).finally(()=>{mainRequest=null;});
+  mainRequest=request;
+  if(!signal)return request;
+  // Relinquish the queue immediately on cancellation, but keep the host slot
+  // occupied until the real call settles; its late result must not be committed.
+  let onAbort;
+  const cancellation=new Promise((_,reject)=>{
+    onAbort=()=>reject(cancelled());
+    signal.addEventListener('abort',onAbort,{once:true});
+  });
+  try{return await Promise.race([request,cancellation]);}
+  finally{signal.removeEventListener('abort',onAbort);}
+}
 export async function requestChat(channel,messages,ctx,externalSignal) {
   if(channel?.mode==='main'){
     if(externalSignal?.aborted)throw new ApiFault('请求已取消',0,'cancelled');
@@ -128,7 +151,7 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
         if(!Number.isInteger(cap)||cap<256||cap>65536)throw new ApiFault('输出上限应为 256 到 65536 的整数');
         options.responseLength=cap;
       }
-      const text=await ctx.generateRaw(options);
+      const text=await callMainApi(ctx,options,externalSignal);
       if(externalSignal?.aborted)throw new ApiFault('请求已取消',0,'cancelled');
       if(typeof text!=='string'||!text.trim())throw new ApiFault('主 API 返回空内容',502,'empty_response');
       return text.trim();

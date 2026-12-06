@@ -24,6 +24,7 @@ const ERRORS={
   request_too_large:'摘要请求过大',
   upstream_rejected:'摘要服务拒绝了请求',
   invalid_api_response:'摘要服务返回了无法读取的响应',
+  main_api_busy:'上一条主 API 请求仍在酒馆运行，请等它结束后重试',
   main_api_error:'主 API 生成失败，请检查连接和提示词'
 };
 export function describeTaskError(task){

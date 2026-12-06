@@ -1405,19 +1405,19 @@ export function mountUI(api){
       );
       if(!ask)return;
       try{
-        const defaults=defaultSettings();
+        const defaults=defaultSettings(), saved=api.settings();
         defaults.api={
           ...defaults.api,
-          mode:cfg.api.mode||defaults.api.mode,
-          url:cfg.api.url||'',key:cfg.api.key||'',model:cfg.api.model||'',
-          headers:structuredClone(cfg.api.headers||{}),
-          exclude:[...(cfg.api.exclude||[])],
-          include:structuredClone(cfg.api.include||{})
+          mode:saved.api.mode||defaults.api.mode,
+          url:saved.api.url||'',key:saved.api.key||'',model:saved.api.model||'',
+          headers:structuredClone(saved.api.headers||{}),
+          exclude:[...(saved.api.exclude||[])],
+          include:structuredClone(saved.api.include||{})
         };
         defaults.vector={
           ...defaults.vector,
-          url:cfg.vector.url||defaults.vector.url,
-          key:cfg.vector.key||'',
+          url:saved.vector.url||defaults.vector.url,
+          key:saved.vector.key||'',
           model:defaults.vector.model
         };
         settingsDraft=defaults;

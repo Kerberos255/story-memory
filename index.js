@@ -128,8 +128,13 @@ function releaseGenerationInjection(){
 function afterMemoryChanged(){
   scheduleVectorWhenChanged(true);
   inject();ui?.refresh(true);refreshButtonStatus();
+  // Capture cancellation before the async restore: drain can clear its
+  // controller while saving the restored messages.
+  const interrupted=queue?.abort?.signal.aborted, ctx=getContext();
+  const key=ctx?.getCurrentChatId?.(), scope=ctx?.chatMetadata;
   void queue?.restoreStale().catch(()=>{}).finally(()=>{
-    if(queue?.abort?.signal.aborted)queue.resume();
+    const live=getContext();
+    if(interrupted&&key===live?.getCurrentChatId?.()&&scope===live?.chatMetadata)queue.resume();
   });
 }
 function afterSourceChanged(eventName){

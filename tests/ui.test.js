@@ -324,11 +324,18 @@ test('restore defaults keeps connection secrets and remembers, asks before repla
     const reset=find(dialog,x=>x.attrs['data-testid']==='reset-settings');
     assert.ok(reset);
     reset.fire('click');assert.equal(saves,0,'cancelled reset must not save');
-    consent=true;reset.fire('click');
-    assert.equal(saves,0,'restoring defaults only fills a draft');
-    assert.ok(find(dialog,x=>x.className==='sm-settings-draft-note'));
+    const apiUrl=walk(dialog).find(x=>x.tag==='input'&&x.value==='https://example.invalid/v1');
+    const apiModel=walk(dialog).find(x=>x.tag==='input'&&x.value==='synthetic-model');
+    apiUrl.value='https://latest.invalid/v1';apiModel.value='latest-model';
     find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
     assert.equal(saves,1);
+    // Unsaved edits should not displace this tab's most recently saved connection.
+    apiUrl.value='https://unsaved.invalid/v1';
+    consent=true;reset.fire('click');
+    assert.equal(saves,1,'restoring defaults only fills a draft');
+    assert.ok(find(dialog,x=>x.className==='sm-settings-draft-note'));
+    find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
+    assert.equal(saves,2);
     assert.equal(find(dialog,x=>x.className==='sm-settings-draft-note'),undefined);
     assert.equal(cfg.api.temperature,0);
     assert.equal(cfg.api.maxTokens,null);
@@ -338,8 +345,8 @@ test('restore defaults keeps connection secrets and remembers, asks before repla
     assert.equal(cfg.prompts.summaryFull,'');
     assert.equal(cfg.api.mode,'custom');
     assert.equal(cfg.api.key,'synthetic-not-a-real-key');
-    assert.equal(cfg.api.url,'https://example.invalid/v1');
-    assert.equal(cfg.api.model,'synthetic-model');
+    assert.equal(cfg.api.url,'https://latest.invalid/v1');
+    assert.equal(cfg.api.model,'latest-model');
     assert.deepEqual(cfg.api.headers,{'X-Example':'synthetic'});
     assert.equal(cfg.vector.key,'synthetic-vector-value');
     assert.equal(cfg.vector.model,'BAAI/bge-m3');

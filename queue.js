@@ -9,8 +9,9 @@ export class SummaryQueue{
   constructor(getContext,getSettings,onChange){
     this.getContext=getContext;this.getSettings=getSettings;this.onChange=onChange;
     this.jobs=[];this.busy=false;this.abort=null;this.chatKey='';
-    this.activeIndex=null;this.retryTimer=null;this.chapterRetryBusy=false;
+    this.activeJob=null;this.retryTimer=null;this.chapterRetryBusy=false;
   }
+  get activeIndex(){return this.activeJob?.key===this.currentKey()&&!this.abort?.signal.aborted?this.activeJob.index:null;}
   currentKey(){return this.getContext()?.getCurrentChatId?.()||'';}
   cancel(notify=true){
     this.jobs=[];this.abort?.abort();
@@ -189,12 +190,12 @@ export class SummaryQueue{
       while(this.jobs.length){
         const job=this.jobs.shift();
         if(job.key!==this.currentKey())continue;
-        this.activeIndex=job.index;
+        this.activeJob=job;
         try{await this.summarize(job);}catch{}
-        this.activeIndex=null;
+        this.activeJob=null;
         this.onChange?.();
       }
-    }finally{this.busy=false;this.activeIndex=null;this.abort=null;this.armRetry();this.onChange?.();}
+    }finally{this.busy=false;this.activeJob=null;this.abort=null;this.armRetry();this.onChange?.();}
   }
   async summarize({index,key,automatic=false}){
     let ctx=this.getContext();
@@ -244,7 +245,7 @@ export class SummaryQueue{
         if(key!==this.currentKey()||controller.signal.aborted)return;
         const retryable=isTransient(err);
         if(retryable&&attempt<maxRetries){await sleep(900*(attempt+1));continue;}
-        const canRecover=retryable&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
+        const canRecover=(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
         memory=readMemory(this.getContext());
         memory.tasks[index]={status:canRecover?'cooldown':'failed',
           code:err instanceof ApiFault?err.code:'unknown',
