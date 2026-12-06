@@ -1,8 +1,9 @@
 import {defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
-import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseExtraBody,parseExcluded,parseHeaderLines} from './api.js';
+import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
 
+import {createExtraParametersEditor} from './extra-parameters-ui.js';
 import {chevronIcon} from './ui-chevron.js';
 
 const NAV=[['summaries','摘要','book'],['items','物品','package'],['scenes','场景','pin'],
@@ -94,9 +95,10 @@ function settingNumber(input,label,min,max,{integer=true,optional=false}={}){
   return value;
 }
 
-function settingsFormSnapshot(root){
+function settingsFormSnapshot(root,extra){
   const entries=[];
   const visit=node=>{
+    if(node?.getAttribute?.('data-sm-extra-editor')===''){entries.push(extra.snapshot());return;}
     const tag=String(node?.tagName||node?.tag||'').toLowerCase();
     const aria=node?.getAttribute?.('aria-label')||node?.attrs?.['aria-label'];
     if(['input','textarea','select'].includes(tag)&&aria!=='选择摘要模型'){
@@ -1034,12 +1036,12 @@ export function mountUI(api){
       if(refreshModels.disabled)return;
       const request=new AbortController();
       modelRequest=request;setModelRefreshBusy(true);
-      const fields=()=>[apiUrl.input.value,apiKey.input.value,headers.value];
-      const values=fields(),[url,key,headerText]=values;
+      const fields=()=>[apiUrl.input.value,apiKey.input.value,extraEditor.headerSnapshot()];
+      const values=fields(),[url,key]=values;
       const isCurrent=()=>modelRequest===request&&mode.value==='custom'&&
         refreshModels.isConnected!==false&&fields().every((value,i)=>value===values[i]);
       try{
-        const found=await api.fetchSummaryModels({url,key,headers:parseHeaderLines(headerText)},request.signal);
+        const found=await api.fetchSummaryModels({url,key,headers:parseHeaderLines(extraEditor.readHeaderText())},request.signal);
         if(!isCurrent())return;
         if(!found.length){showNotice('模型列表为空，可手动填写模型 ID');return;}
         modelPicker.replaceChildren();
@@ -1080,24 +1082,10 @@ export function mountUI(api){
     const customFields=el('div','sm-form-stack');
     customFields.append(apiUrl.wrapper,apiKey.wrapper,modelWrap);
 
-    const extra=el('details','sm-advanced sm-extra');
-    const extraHead=el('summary','sm-advanced-title'),extraLabel=el('span','','附加参数');
-    extraHead.append(extraLabel,svg('chevron'));
-    const extraContent=el('div','sm-advanced-content');
-    const included=textArea(Object.keys(cfg.api.include||{}).length?JSON.stringify(cfg.api.include,null,2):'',4,'prefix: true');
-    const excluded=textArea((cfg.api.exclude||[]).join('\n'),3,'frequency_penalty\npresence_penalty');
-    const headerLines=Object.entries(cfg.api.headers||{}).map(([k,v])=>k+': '+v).join('\n');
-    const headers=textArea(headerLines,3,'x-example-session: demo');
-    const extras=[
-      ['包含主体参数','每行一个 名称: 值，也支持 JSON 对象',included],
-      ['排除主体参数','每行填写一个参数名',excluded],
-      ['包含请求标头','每行填写 名称: 内容，由你自行配置',headers]
-    ];
-    for(const [heading,description,area] of extras){
-      const section=el('div','sm-extra-section');section.append(sectionTitle(heading,description),area);
-      extraContent.append(section);
-    }
-    extra.append(extraHead,extraContent);
+    const extraEditor=createExtraParametersEditor(cfg.api,{el,button,svg,textArea,sectionTitle},{
+      onEdit:()=>updateSaveBar(),onHeaderEdit:clearModelChoices,
+    });
+    const extra=extraEditor.root;
 
     const updateMode=()=>{
       const custom=mode.value==='custom';
@@ -1108,7 +1096,7 @@ export function mountUI(api){
       temp.wrapper.hidden=!custom;thinkingWrap.hidden=!custom;wait.wrapper.hidden=!custom;
       tuning.classList.toggle('sm-api-tuning-main',!custom);
     };
-    for(const control of [apiUrl.input,apiKey.input,headers])control.addEventListener('input',clearModelChoices);
+    for(const control of [apiUrl.input,apiKey.input])control.addEventListener('input',clearModelChoices);
     mode.addEventListener('change',updateMode);updateMode();
     box.append(accordion('api','摘要 API','选择跟随主 API，或配置独立摘要模型',[
       modeWrap,customFields,tuning,extra
@@ -1358,9 +1346,11 @@ export function mountUI(api){
         next.api.timeoutSeconds=next.api.mode==='custom'
           ?settingNumber(wait.input,'等待时间',1,Infinity)
           :summaryTimeoutSeconds(settingsDraft?.api??api.settings().api);
-        next.api.include=parseExtraBody(included.value);
-        next.api.exclude=parseExcluded(excluded.value);
-        next.api.headers=parseHeaderLines(headers.value);
+        if(next.api.mode==='custom')Object.assign(next.api,extraEditor.read());
+        else{
+          const savedApi=(settingsDraft??api.settings()).api;
+          for(const key of ['include','exclude','headers'])next.api[key]=structuredClone(savedApi[key]);
+        }
         next.summary.keepRecent=settingNumber(recent.input,'保留正文',0,50);
         next.summary.delayFloors=settingNumber(delay.input,'延迟摘要',0,50);
         next.summary.autoHide=hide.input.checked;
@@ -1404,7 +1394,7 @@ export function mountUI(api){
         }
         delete next.api.secretId;delete next.vector.source;
         api.saveSettings(next);
-        settingsDraft=null;settingsBaseline=settingsFormSnapshot(box);dirtyEditor=false;
+        settingsDraft=null;settingsBaseline=settingsFormSnapshot(box,extraEditor);dirtyEditor=false;
         draftNote?.remove();draftNote=null;updateSaveBar();
         showSaveSuccess();
       }catch(e){showNotice('保存失败：'+e.message);}
@@ -1438,8 +1428,8 @@ export function mountUI(api){
     if(settingsDraft){draftNote=el('p','sm-settings-draft-note','已填入默认设置，点击「保存设置」后才会生效。');box.append(draftNote);}
     const saveState=el('span','sm-settings-save-status','所有修改已保存');
     saveBar.append(saveState,reset,save);box.append(saveBar);body.append(box);
-    let settingsBaseline=settingsFormSnapshot(box);
-    settingsReadDirty=()=>Boolean(settingsDraft)||settingsFormSnapshot(box)!==settingsBaseline;
+    let settingsBaseline=settingsFormSnapshot(box,extraEditor);
+    settingsReadDirty=()=>Boolean(settingsDraft)||settingsFormSnapshot(box,extraEditor)!==settingsBaseline;
     function updateSaveBar(){
       const changed=settingsReadDirty();
       saveBar.classList.toggle('is-dirty',changed);

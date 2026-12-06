@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mountUI} from '../ui.js';
+import {createExtraParametersEditor} from '../extra-parameters-ui.js';
 import {createPendingPanel,describeTaskError} from '../pending-ui.js';
 import {freshMemory,defaultSettings,commitLeaf,normalizeDelta,messageFingerprint,userFingerprint,editGeneratedLeaf,deleteGeneratedLeaf,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,deriveState,addManual,correctEntity,clearEntityCorrection} from '../core.js';
 import {readFileSync} from 'node:fs';
@@ -137,8 +138,8 @@ test('API settings expose follow-main mode and group all advanced parameters',()
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
  const extras=find(dialog,x=>x.className?.includes('sm-extra'));
  assert.ok(extras);
- assert.equal(walk(extras).filter(x=>x.className==='sm-extra-section').length,3);
- for(const name of ['包含主体参数','排除主体参数','包含请求标头'])
+ assert.equal(walk(extras).filter(x=>x.className==='sm-extra-section').length,6,'three sections per editor mode');
+ for(const name of ['请求参数','不发送的参数','自定义请求头'])
    assert.ok(walk(extras).some(x=>x.textContent===name));
  const options=walk(dialog).filter(x=>x.tag==='option');
  assert.ok(options.some(x=>x.value==='main'&&x.textContent==='跟随主 API'));
@@ -2231,4 +2232,27 @@ test('refresh resets immediately on connection edits and ignores old responses',
   const mode=find(root,x=>x.id==='sm-summary-api-mode');
   mode.value='main';mode.fire('change');
   assert.equal(picker.hidden,true);
+}));
+
+test('advanced API editors preserve JSON types and keep invalid raw drafts',()=>withUI(()=>{
+ const el=(tag,cls='',text='')=>{const n=new FakeElement(tag);n.className=cls;n.textContent=text;return n;};
+ const ui={el,button:(label,fn,cls)=>{const n=el('button',cls,label);n.addEventListener('click',fn);return n;},
+   svg:()=>el('svg'),textArea:value=>{const n=el('textarea');n.value=value;return n;},sectionTitle:el};
+ const initial={include:{toggle:true,literal:'true',number:0,nested:{choice:[null,1]},multiline:'a\r\nb'},
+   exclude:['stop'],headers:{'X-Demo':'local'}};
+ const editor=createExtraParametersEditor(initial,ui,{onEdit(){},onHeaderEdit(){}});
+ const byText=value=>find(editor.root,n=>n.tag==='button'&&n.textContent===value);
+ const byLabel=value=>find(editor.root,n=>n.attrs['aria-label']===value);
+ const snapshot=editor.snapshot();
+ byText('原始格式').fire('click');
+ assert.equal(editor.snapshot(),snapshot);
+ byLabel('请求参数（原始格式）').value='{ broken';
+ byText('逐项编辑').fire('click');
+ assert.equal(byText('原始格式').attrs['aria-pressed'],'true');
+ assert.equal(byLabel('请求参数（原始格式）').value,'{ broken');
+ assert.match(find(editor.root,n=>n.attrs.role==='alert').textContent,/未改动当前草稿/);
+ byLabel('请求参数（原始格式）').value=JSON.stringify(initial.include);
+ byText('逐项编辑').fire('click');
+ assert.equal(byText('逐项编辑').attrs['aria-pressed'],'true');
+ assert.deepEqual(editor.read(),initial);
 }));
