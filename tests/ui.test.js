@@ -2409,9 +2409,13 @@ test('first-run trial discloses the API route and queues only the latest pending
    queue:{busy:false,enqueueMissing:()=>assert.fail('should not batch'),enqueueTrial:i=>calls.push(i)}});
  v.open();
  const dialog=body.children[0].shadow.children[1];
- const trial=find(dialog,x=>x.tag==='button'&&x.textContent==='试整理一楼');
+ const trial=find(dialog,x=>x.tag==='button'&&x.textContent==='生成单条摘要');
  assert.ok(trial&&!trial.disabled);
- assert.ok(walk(dialog).some(x=>/副 API.+#2.+不会隐藏/.test(x.textContent)));
+ assert.ok(find(dialog,x=>x.textContent==='首次摘要'));
+ const hint=find(dialog,x=>x.className==='sm-first-trial-floor');
+ assert.equal(hint.textContent,'回复 #2');
+ assert.ok(hint.parent.children.includes('使用独立副 API 为最近待处理的 AI '));
+ assert.ok(hint.parent.children.includes(' 生成摘要，不会隐藏原文。'));
  trial.fire('click');
  assert.deepEqual(calls,[2]);
 }));

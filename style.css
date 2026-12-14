@@ -778,3 +778,9 @@
 .sm-first-trial-copy{flex:1 1 180px;min-width:0}
 .sm-first-trial-copy strong{font-size:var(--sm-type-body);color:var(--fg)}
 .sm-first-trial .sm-help{margin:3px 0 0}
+.sm-first-trial-floor{white-space:nowrap}
+@media(max-width:560px){
+  .sm-first-trial{flex-direction:column;align-items:stretch}
+  .sm-first-trial-copy{flex:auto}
+  .sm-first-trial .sm-btn{align-self:flex-end;min-height:44px}
+}
