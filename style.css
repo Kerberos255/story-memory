@@ -772,3 +772,9 @@
 @media(max-width:560px){
   .sm-record-list.is-inventory .sm-card-chips{width:auto}
 }
+
+.sm-first-trial{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;
+  background:var(--surface);border:1px solid var(--edge);border-radius:9px;padding:10px 12px;margin:0 0 10px}
+.sm-first-trial-copy{flex:1 1 180px;min-width:0}
+.sm-first-trial-copy strong{font-size:var(--sm-type-body);color:var(--fg)}
+.sm-first-trial .sm-help{margin:3px 0 0}

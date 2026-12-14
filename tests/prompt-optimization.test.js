@@ -117,10 +117,10 @@ test('four default prompts explicitly handle newer state, factual owners and loc
 test('runtime host persona wiring never writes persona identity into stored settings',()=>{
   const source=readFileSync(new URL('../index.js',import.meta.url),'utf8');
   const ui=readFileSync(new URL('../ui.js',import.meta.url),'utf8');
-  assert.match(source,/countTokens\(ctx,text\),null,ctx.name1\)/);
-  assert.match(source,/countTokens\(ctx,value\),usage,ctx.name1\)/);
+  assert.match(source,/countTokens\(ctx,text\),null,ctx.name1,budget\)/);
+  assert.match(source,/countTokens\(ctx,value\),usage,ctx.name1,budget\)/);
   assert.match(ui,/recalled,usage,null,ctx\?\.name1/);
-  assert.match(ui,/countTokens\(ctx,value\),usage,ctx\?\.name1/);
+  assert.match(ui,/countTokens\(ctx,value\),usage,ctx\?\.name1\|\|'',budget/);
 });
 
 test('L0 structured changes request evidence rather than allowing intentionally empty quotes',()=>{

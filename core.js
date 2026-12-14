@@ -15,14 +15,28 @@ export const DEFAULT_SUMMARY_DELAY=1;
 
 export function defaultSettings() {
   return {
-    enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
-    summary: {keepRecent:3,autoHide:true,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
+    enabled: true, autoSummary: false, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
+    summary: {keepRecent:3,autoHide:false,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
     retrieval: {enabled:true,maxHits:5,maxSources:3},
     prompts: {summary:'',summaryFull:'',chapter:'',resummary2:'',overview:''},
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
   };
+}
+/** A saved pre-safety profile keeps even its historical implicit switches. */
+export function memorySettings(raw){
+  const base=defaultSettings();
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return base;
+  const merged={...base,...raw,autoSummary:raw.autoSummary??true,
+    summary:{...base.summary,autoHide:true,...raw.summary}};
+  for(const key of ['api','extraction','injection','vector','retrieval','prompts'])
+    merged[key]={...base[key],...raw[key]};
+  merged.api.timeoutSeconds=summaryTimeoutSeconds(raw.api);
+  delete merged.api.timeout;
+  delete merged.injection.retrieval;
+  delete merged.injection.vector;
+  return merged;
 }
 export function freshMemory() {
   return {version:1,leaves:{},chapters:[],skippedFloors:{},skippedPlans:[],entityAliases:{},entityCorrections:{},manual:{summaries:[],items:[],scenes:[],characters:[],plans:[]},tasks:{},revision:0};
@@ -947,9 +961,9 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const covered=new Set(chapters.flatMap(c=>c.children||[]));
   const keepStart=recentAiStart(chat,Math.max(0,Number(settings.summary?.keepRecent??6)));
   const visible=state.timeline.filter(leaf=>leaf.sourceIndex<keepStart&&!covered.has(leaf.id)).slice(-22);
-  add('【剧情摘要】',visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary})));
+  add('【剧情摘要】',visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary,coverage:x.id})));
   const roots=chapters.filter(c=>!nested.has(c.id)).slice(-12);
-  add('【分层剧情记忆】',roots.map(x=>({text:'[L'+x.level+'] '+x.summary,identity:x.summary})));
+  add('【分层剧情记忆】',roots.map(x=>({text:'[L'+x.level+'] '+x.summary,identity:x.summary,coverage:x.id})));
   if(settings.vector?.enabled)add('【相关旧记忆】',recallLines(vectorHits));
   // This is a historical archive, not a turn in the live conversation.
   const archiveHeader='【历史剧情记忆｜非新发生的对话；若与后续实际剧情冲突，以较新的聊天记录为准】\n'+
@@ -957,7 +971,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const budget=Math.max(400,Math.min(18000,Number(cfg.budget)||16000))*3;
   const capacity=maxChars===null?budget:Math.max(0,Math.min(budget,Math.floor(maxChars)));
   let remaining=capacity-archiveHeader.length;
-  const result=[],seen=new Set(),sentEntities=new Set(),breakdown=[];
+  const result=[],seen=new Set(),sentEntities=new Set(),breakdown=[],coverage=[];
   // Select entire entries by priority, newest updates first within entity groups;
   // never slice JSON or prose in the middle. Keep chosen sections ordered.
   // Story continuity must not be displaced by a large entity catalog or retrieval dump.
@@ -1014,7 +1028,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
       if(!text){skippedEmpty++;recordSkipped('空内容','');continue;}
       if(seen.has(identity)||(item.entityKey&&sentEntities.has(item.entityKey))){skippedDuplicate++;recordSkipped('重复',text);continue;}
       if(text.length+1>available){skippedBudget++;recordSkipped('容量不足',text);continue;}
-      chosen.push(text);seen.add(identity);if(item.entityKey)sentEntities.add(item.entityKey);available-=text.length+1;
+      chosen.push(text);if(diagnostics&&item.coverage)coverage.push(item.coverage);seen.add(identity);if(item.entityKey)sentEntities.add(item.entityKey);available-=text.length+1;
     }
     const omitted=skippedBudget+skippedDuplicate+skippedEmpty;
     const details={title,selected:chosen.length,omitted,skippedBudget,skippedDuplicate,skippedEmpty,skippedSamples};
@@ -1055,6 +1069,20 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     diagnostics.budgetTokens=Math.floor(budget/3);
     diagnostics.usedTokens=Math.ceil(text.length/3);
     diagnostics.sections=breakdown;
+    // Only full, selected narrative rows are substitutes. A name, entity,
+    // recall excerpt or a budget-skipped chapter is not proof of coverage.
+    const selectedFloors=new Set(),lookup=new Map(chapters.map(row=>[row.id,row]));
+    const visited=new Set();
+    while(coverage.length){
+      const id=String(coverage.pop()||'');
+      if(visited.has(id))continue;
+      visited.add(id);
+      if(id.startsWith('floor:')){
+        const index=Number(id.slice(6));
+        if(Number.isSafeInteger(index)&&index>=0)selectedFloors.add(index);
+      }else for(const child of lookup.get(id)?.children||[])coverage.push(child);
+    }
+    diagnostics.coveredFloors=selectedFloors;
     diagnostics.entities={details:sentEntities.size,names:listedEntities.size,
       unsent:currentEntities.size-sentEntities.size-listedEntities.size};
   }
@@ -1066,8 +1094,15 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
  * shrinks the character candidate pool if the selected model counts more tokens.
  * The synchronous selector remains as a fallback for hosts without a tokenizer.
  */
-export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=[],historyHits=[],countTokens,diagnostics=null,personaName=''){
-  const budgetTokens=Math.max(400,Math.min(18000,Number(settings.injection?.budget)||16000));
+export function memoryTokenBudget(settings,hostInputTokens){
+  const configured=Math.max(400,Math.min(18000,Number(settings.injection?.budget)||16000));
+  const window=Number(hostInputTokens);
+  // Leave most of the host input window to dialogue, character cards and world info.
+  const budget=Number.isFinite(window)&&window>0?Math.min(configured,Math.floor(window*.25)):configured;
+  return {configured,budget};
+}
+export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=[],historyHits=[],countTokens,diagnostics=null,personaName='',hostInputTokens){
+  const {configured,budget:budgetTokens}=memoryTokenBudget(settings,hostInputTokens);
   let maxChars=budgetTokens*3,tokenizerUnavailable=false,entityCount=0;
   for(let attempt=0;attempt<8;attempt++){
     const usage=diagnostics?{}:null;
@@ -1081,7 +1116,7 @@ export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=
     const used=measured.estimated?Math.max(measured.tokens,text.length*2):measured.tokens;
     if(!text||used<=budgetTokens){
       if(diagnostics)Object.assign(diagnostics,usage,{
-        usedTokens:used,tokenEstimated:measured.estimated,
+        budgetTokens,configuredBudgetTokens:configured,usedTokens:used,tokenEstimated:measured.estimated,
         tokenChecks:attempt+1,tokenAdjusted:attempt>0
       });
       return text;
@@ -1091,7 +1126,7 @@ export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=
   }
   // Never inject a known over-budget prompt after repeated unsuccessful checks.
   if(diagnostics)Object.assign(diagnostics,{
-    budgetTokens,usedTokens:0,tokenEstimated:false,sections:[],entities:{details:0,names:0,unsent:entityCount},
+    budgetTokens,configuredBudgetTokens:configured,usedTokens:0,tokenEstimated:false,sections:[],coveredFloors:new Set(),entities:{details:0,names:0,unsent:entityCount},
     tokenChecks:8,tokenAdjusted:true,tokenLimitFailed:true
   });
   return '';
@@ -1188,7 +1223,7 @@ export function automaticFloorIndices(memory,chat,delay=DEFAULT_SUMMARY_DELAY){
  * Other system messages, unprocessed AI replies and the recent window are
  * never hidden. The actual chat contents are not deleted.
  */
-export function hideReadyIndices(memory,chat,settings){
+export function hideReadyIndices(memory,chat,settings,coverage=null){
   const cfg=settings.summary||{};
   if(!cfg.autoHide)return [];
   const preserved=Math.max(0,Number(cfg.keepRecent)||0,Number(cfg.delayFloors)||0);
@@ -1196,7 +1231,8 @@ export function hideReadyIndices(memory,chat,settings){
   const result=new Set();
   for(let index=0;index<cutoff;index++){
     const m=chat[index],fp=messageFingerprint(m);
-    if(!fp || !leafValid(memory,chat,index) || !memory.leaves[index].userFingerprint)continue;
+    if(!fp || !leafValid(memory,chat,index) || !memory.leaves[index].userFingerprint||
+      (coverage&&!coverage.has(index)))continue;
     const fullText=String(m.mes||'');
     const inputs=floorUserMessages(chat,index);
     // Legacy summaries lack a coverage marker, so keep possible old truncations visible.
@@ -1215,7 +1251,7 @@ export function hideReadyIndices(memory,chat,settings){
 }
 
 /** A changed AI reply or edited source user text must be restored to the prompt. */
-export function staleHiddenIndices(memory,chat){
+export function staleHiddenIndices(memory,chat,coverage=null){
   const result=new Set();
   for(let i=0;i<(chat?.length||0);i++){
     const m=chat[i];
@@ -1224,10 +1260,10 @@ export function staleHiddenIndices(memory,chat){
       // Deleting its paired AI turn can otherwise strand a user message invisible.
       let j=i+1;
       while(chat[j]?.is_user)j++;
-      if(!chat[j]?.extra?.story_memory_hidden||!leafValid(memory,chat,j))result.add(i);
+      if(!chat[j]?.extra?.story_memory_hidden||!leafValid(memory,chat,j)||(coverage&&!coverage.has(j)))result.add(i);
       continue;
     }
-    if(leafValid(memory,chat,i))continue;
+    if(leafValid(memory,chat,i)&&(!coverage||coverage.has(i)))continue;
     result.add(i);
     for(let j=i-1;j>=0;j--){
       const u=chat[j];if(!u?.is_user)break;

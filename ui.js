@@ -511,9 +511,21 @@ export function mountUI(api){
     const ctx=api.context(),mem=api.memory(),cfg=api.settings();
     const status=pendingGroups(mem,ctx?.chat||[],cfg);
     const busy=Boolean(api.queue.busy||api.queue.chapterRetryBusy);
-    const action=button(busy?'正在整理':'批量补摘',()=>api.queue.enqueueMissing(80),'sm-btn sm-btn-primary');
+    const first=!cfg.autoSummary&&!status.complete&&cfg.enabled;
+    const action=button(busy?'正在整理':'批量补摘',()=>api.queue.enqueueMissing(80),first?'sm-btn':'sm-btn sm-btn-primary');
     action.disabled=busy||!cfg.enabled;
     title('剧情摘要','时间线、章节与重要事件',action);
+    if(first&&typeof api.queue.enqueueTrial==='function'){
+      const floor=status.pending.at(-1);
+      const card=el('section','sm-first-trial');
+      const text=el('div','sm-first-trial-copy');
+      text.append(el('strong','','先试整理一楼'),el('p','sm-help',floor===undefined
+        ?'等有一条 AI 回复后再试。自动整理保持关闭。'
+        :'只用'+(cfg.api?.mode==='custom'?'副':'主')+' API 整理最近一条待摘要的回复（#'+floor+'）。不会隐藏原文或批量补摘。'));
+      const trial=button('试整理一楼',()=>api.queue.enqueueTrial(floor),'sm-btn sm-btn-primary');
+      trial.disabled=busy||floor===undefined;
+      card.append(text,trial);body.append(card);
+    }
     const chapters=validChapters(mem,ctx?.chat||[]);
     const fullyDone=status.complete>0&&!status.pending.length&&!busy&&!mem.chapterError;
     const compact=fullyDone&&!showCompletedMetrics;
@@ -1195,8 +1207,8 @@ export function mountUI(api){
     ]));
 
     const auto=switchRow('自动摘要',cfg.autoSummary,'按延迟楼层自动整理剧情');
-    const hide=switchRow('摘要完成后自动隐藏',cfg.summary.autoHide??true,
-      '仅隐藏确认已摘要的旧楼层，原文仍可恢复');
+    const hide=switchRow('摘要完成后自动隐藏',cfg.summary.autoHide??false,
+      '只有旧楼层有入选的完整摘要或章节回顾时才隐藏；近期正文保留');
     const recent=field('保留正文',cfg.summary.keepRecent,'number');
     const delay=field('延迟摘要',cfg.summary.delayFloors??DEFAULT_SUMMARY_DELAY,'number');
     recent.input.min='0';recent.input.max='50';delay.input.min='0';delay.input.max='50';
@@ -1220,7 +1232,7 @@ export function mountUI(api){
     };
     auto.input.addEventListener('change',updateAuto);
     updateAuto();
-    const hideNote=el('p','sm-summary-note','仅隐藏已摘要且离开保留窗口的旧楼层。');
+    const hideNote=el('p','sm-summary-note','预算装不下替代记忆时，保留对应的原文。');
     autoPanel.append(auto.wrapper,autoGrid,hide.wrapper,hideNote);
 
     function levelSetting(level,name,description,value){
@@ -1631,6 +1643,7 @@ export function mountUI(api){
         report?.tokenLimitFailed?'预算校验未通过，没有发送扩展记忆。':
         report?(report.tokenEstimated?'保守估算 ':'')+report.usedTokens.toLocaleString()+' / '+
           report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符'+
+          (report.budgetTokens<report.configuredBudgetTokens?' · 已为酒馆正文留空间':'')+
           (report.tokenAdjusted?' · 已按预算重新筛选':''):
         !showSnapshot&&previewFailed?'分词统计失败，未确认发送预算。':
         showSnapshot?'上轮提交给酒馆的记忆 · 正在统计 Token…':'正在统计 Token…';
@@ -1684,8 +1697,9 @@ export function mountUI(api){
       if(e.key==='Escape'){e.preventDefault();e.stopPropagation?.();closeRecordModal();return;}
       trapFocus(panel,e);
     });
-    if(canSimulate)void injectionTextWithinBudget(memory,ctx?.chat||[],cfg,[],recalled,
-      value=>countTokens(ctx,value),usage,ctx?.name1||'').then(value=>{
+    if(canSimulate)void Promise.resolve(api.hostBudget?.(ctx)??ctx?.maxContext).then(budget=>
+      injectionTextWithinBudget(memory,ctx?.chat||[],cfg,[],recalled,
+        value=>countTokens(ctx,value),usage,ctx?.name1||'',budget)).then(value=>{
       if(recordOverlay!==overlay||typeof document==='undefined')return;
       simulated=value;previewReady=true;update();
     }).catch(()=>{

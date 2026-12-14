@@ -19,10 +19,10 @@ test('read-only metadata access avoids full clones while editable snapshots stay
  editable.leaves[2].summary='测试修改';
  assert.equal(memory.leaves[2].summary,'原来的剧情');
 });
-test('auto-summary and auto-hide default on with a three-floor protection window',()=>{
+test('fresh installs require opting into summary and hiding, while retaining recent protection',()=>{
  const cfg=defaultSettings();
- assert.equal(cfg.summary.autoHide,true);
- assert.equal(cfg.autoSummary,true);
+ assert.equal(cfg.summary.autoHide,false);
+ assert.equal(cfg.autoSummary,false);
  assert.equal(cfg.summary.keepRecent,3);
 });
 test('NPC knowledge is an evidence-backed update on the existing character identity',()=>{
@@ -1148,4 +1148,37 @@ test('live UI forwards field-lock flags into core corrections',()=>{
   const source=readFileSync(new URL('../index.js',import.meta.url),'utf8');
   assert.match(source,/function saveEntityCorrection\(kind,id,values,locks=null\)/);
   assert.match(source,/correctEntity\(peekMemory\(ctx\),ctx.chat,kind,id,values,locks\)/);
+});
+
+test('an unconfigured install is opt-in; existing explicit and implicit automation choices survive',async()=>{
+ const {memorySettings}=await import('../core.js');
+ assert.deepEqual([memorySettings().autoSummary,memorySettings().summary.autoHide],[false,false]);
+ const old=memorySettings({summary:{delayFloors:3},api:{timeout:600}});
+ assert.deepEqual([old.autoSummary,old.summary.autoHide,old.summary.delayFloors,old.api.timeoutSeconds],[true,true,3,600]);
+ const configured=memorySettings({autoSummary:false,summary:{autoHide:false,keepRecent:7}});
+ assert.deepEqual([configured.autoSummary,configured.summary.autoHide,configured.summary.keepRecent],[false,false,7]);
+});
+
+test('only whole included narrative records or selected ancestors cover automatic hiding',async()=>{
+ const {injectionTextWithinBudget,hideReadyIndices,memoryTokenBudget}=await import('../core.js');
+ const chat=[{mes:'寻找钥匙',is_user:true},{mes:'林白保管唯一钥匙',is_user:false},
+   {mes:'下一幕',is_user:true},{mes:'林白回到渡口',is_user:false}];
+ const cfg=defaultSettings();cfg.injection.budget=16000;cfg.summary.autoHide=true;
+ cfg.summary.keepRecent=0;cfg.summary.delayFloors=0;
+ const count=async text=>({tokens:text.length,estimated:false});
+ let m=freshMemory();
+ m=commitLeaf(m,1,messageFingerprint(chat[1]),normalizeDelta({summary:'林白保管唯一钥匙。'+'细节。'.repeat(300)}),userFingerprint(chat,1),true);
+ m=commitLeaf(m,3,messageFingerprint(chat[3]),normalizeDelta({summary:'林白回到渡口。'}),userFingerprint(chat,3),true);
+ const small={};
+ const selection=await injectionTextWithinBudget(m,chat,cfg,[],[{key:'source:1',text:'林白保管唯一钥匙'}],count,small,'',512);
+ assert.deepEqual(memoryTokenBudget(cfg,512),{configured:16000,budget:128});
+ assert.ok(selection.includes('回到渡口'));assert.equal(small.budgetTokens,128);
+ assert.deepEqual([...small.coveredFloors],[3]);
+ assert.deepEqual(hideReadyIndices(m,chat,cfg,small.coveredFloors),[2,3]);
+ for(const x of chat.slice(0,2)){x.is_system=true;x.extra={story_memory_hidden:true};}
+ assert.deepEqual(staleHiddenIndices(m,chat,small.coveredFloors),[0,1]);
+ m.chapters.push({id:'parent',level:1,summary:'林白保管钥匙，随后回到渡口。',children:['floor:1','floor:3']});
+ const compressed={};
+ await injectionTextWithinBudget(m,chat,cfg,[],[],count,compressed,'',512);
+ assert.deepEqual([...compressed.coveredFloors].sort((a,b)=>a-b),[1,3]);
 });

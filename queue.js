@@ -1,14 +1,15 @@
 import {chatScopeKey} from './chat-scope.js';
 import {ApiFault} from './api.js';
+import {countTokens} from './text-stats.js';
 import {summarizeFloor,summarizeChapter} from './summary-workflow.js';
-import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression} from './core.js';
+import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression,injectionTextWithinBudget} from './core.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const BACKOFF_MS=[30000,120000,300000];
 const isTransient=err=>err instanceof ApiFault&&
   (err.code==='network_error'||err.code==='timeout'||[429,500,502,503,504].includes(err.status));
 export class SummaryQueue{
-  constructor(getContext,getSettings,onChange,{verifyRestore}={}){
-    this.getContext=getContext;this.getSettings=getSettings;this.onChange=onChange;this.verifyRestore=verifyRestore;
+  constructor(getContext,getSettings,onChange,{verifyRestore,hostBudget}={}){
+    this.getContext=getContext;this.getSettings=getSettings;this.onChange=onChange;this.verifyRestore=verifyRestore;this.hostBudget=hostBudget;
     this.jobs=[];this.busy=false;this.abort=null;this.chatKey='';
     this.activeJob=null;this.retryTimer=null;this.chapterRetryBusy=false;
   }
@@ -20,17 +21,18 @@ export class SummaryQueue{
     this.retryTimer=null;this.chatKey=this.currentKey();
     if(notify)this.onChange?.();
   }
-  enqueue(indices,automatic=false){
+  enqueue(indices,automatic=false,trial=false){
     const ctx=this.getContext();if(!ctx||!this.getSettings().enabled)return;
     const key=this.currentKey();if(!key)return;
     if(this.chatKey!==key)this.cancel();
     for(const index of indices){
       if(!Number.isInteger(index)||index<0||!messageFingerprint(ctx.chat?.[index]))continue;
       if(this.activeIndex===index&&this.busy)continue;
-      if(!this.jobs.some(j=>j.index===index))this.jobs.push({index,key,automatic});
+      if(!this.jobs.some(j=>j.index===index))this.jobs.push({index,key,automatic,trial});
     }
     this.onChange?.();void this.drain();
   }
+  enqueueTrial(index){this.enqueue([index],false,true);}
   enqueueMissing(limit=100){
     const ctx=this.getContext();if(!ctx)return;
     this.enqueue(pendingFloors(peekMemory(ctx),ctx.chat).slice(0,Math.max(1,limit)));
@@ -87,7 +89,7 @@ export class SummaryQueue{
     },Math.min(2147483647,Math.max(50,due-Date.now())));
     this.retryTimer.unref?.(); // Do not keep Node test runners alive.
   }
-  async restoreStale(key=this.currentKey(),restoreAll=false,scope=null){
+  async restoreStale(key=this.currentKey(),restoreAll=false,scope=null,coverage=null){
     if(this.restoring)return this.restoring;
     const task=async()=>{
       const ctx=this.getContext();
@@ -96,7 +98,7 @@ export class SummaryQueue{
       if(!ctx||!same())return 0;
       const indices=restoreAll?(ctx.chat||[]).flatMap((msg,i)=>
         msg?.is_system&&msg.extra?.story_memory_hidden?[i]:[]):
-        staleHiddenIndices(peekMemory(ctx),ctx.chat||[]);
+        staleHiddenIndices(peekMemory(ctx),ctx.chat||[],coverage);
       if(!indices.length)return 0;
       if(typeof ctx.saveChat!=='function'){
         if(restoreAll&&this.verifyRestore)throw Error('当前酒馆无法确认保存，请保留插件后重试恢复');
@@ -160,13 +162,43 @@ export class SummaryQueue{
     }
     return this.restoreStale(key,true,scope);
   }
+  async preparedCoverage(ctx,cfg,memory){
+    const usage={};
+    if(!cfg.enabled)return new Set();
+    await injectionTextWithinBudget(memory,ctx.chat,cfg,[],[],value=>countTokens(ctx,value),
+      usage,ctx.name1,await this.hostBudget?.(ctx));
+    return usage.coveredFloors||new Set();
+  }
+  async protectOriginals(ctx,coverage=null){
+    const key=chatScopeKey(ctx),scope={metadata:ctx?.chatMetadata,chat:ctx?.chat};
+    const matches=()=>{const live=this.getContext();return chatScopeKey(live)===key&&
+      live?.chatMetadata===scope.metadata&&live?.chat===scope.chat;};
+    if(!key||!matches()||!scope.chat?.some(row=>row?.is_system&&row.extra?.story_memory_hidden))return 0;
+    if(this.hiding)await this.hiding;
+    while(this.restoring)await this.restoring;
+    if(!matches())return 0;
+    const cfg=this.getSettings(),memory=peekMemory(ctx);
+    if(!coverage){
+      try{coverage=await this.preparedCoverage(ctx,cfg,memory);}
+      catch{coverage=new Set();}
+      if(!matches()||cfg!==this.getSettings()||memory!==peekMemory(ctx))return 0;
+    }
+    return this.restoreStale(key,false,scope,coverage);
+  }
   async hideCompleted(key=this.currentKey()){
     if(this.hiding)return this.hiding;
     const task=async()=>{
-      const ctx=this.getContext();
-      if(!ctx||key!==this.currentKey()||!this.getSettings().enabled||!this.getSettings().summary?.autoHide)return 0;
-      if(typeof ctx.saveChat!=='function')return 0;
-      const indices=hideReadyIndices(peekMemory(ctx),ctx.chat||[],this.getSettings());
+      const ctx=this.getContext(),cfg=this.getSettings();
+      if(!ctx||key!==this.currentKey()||!cfg.enabled||!cfg.summary?.autoHide)return 0;
+      if(typeof ctx.saveChat!=='function'||this.restoring)return 0;
+      const memory=peekMemory(ctx),chat=ctx.chat||[];
+      if(!hideReadyIndices(memory,chat,cfg).length)return 0;
+      let coverage;
+      try{coverage=await this.preparedCoverage(ctx,cfg,memory);}catch{return 0;}
+      const live=this.getContext();
+      if(key!==this.currentKey()||live?.chatMetadata!==ctx.chatMetadata||live?.chat!==chat||
+        cfg!==this.getSettings()||memory!==peekMemory(ctx)||this.restoring)return 0;
+      const indices=hideReadyIndices(memory,chat,cfg,coverage);
       if(!indices.length)return 0;
       const changed=[];
       try{
@@ -221,7 +253,7 @@ export class SummaryQueue{
       }
     }finally{this.busy=false;this.activeJob=null;this.abort=null;this.armRetry();this.onChange?.();}
   }
-  async summarize({index,key,automatic=false}){
+  async summarize({index,key,automatic=false,trial=false}){
     let ctx=this.getContext();
     if(!ctx||key!==this.currentKey())return;
     const fingerprint=messageFingerprint(ctx.chat?.[index]);
@@ -234,7 +266,7 @@ export class SummaryQueue{
     const autoRetries=automatic?Math.max(0,Number(previous?.autoRetries)||0):0;
     const attempts=automatic?Math.max(0,Number(previous?.attempts)||0):0;
     const controller=new AbortController();this.abort=controller;
-    const maxRetries=Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
+    const maxRetries=trial?0:Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
     for(let attempt=0;attempt<=maxRetries;attempt++){
       if(key!==this.currentKey()||controller.signal.aborted)return;
       memory=readMemory(this.getContext());
@@ -262,14 +294,13 @@ export class SummaryQueue{
         if(messageFingerprint(ctx?.chat?.[index])!==fingerprint||userFingerprint(ctx.chat,index)!==userFp)return;
         memory=commitLeaf(peekMemory(ctx),index,fingerprint,parsed,userFp,true);
         writeMemory(ctx,memory);this.onChange?.();
-        await this.hideCompleted(key);
-        await this.maybeChapter(key);
+        if(!trial){await this.hideCompleted(key);await this.maybeChapter(key);}
         return;
       }catch(err){
         if(key!==this.currentKey()||controller.signal.aborted)return;
         const retryable=isTransient(err);
         if(retryable&&attempt<maxRetries){await sleep(900*(attempt+1));continue;}
-        const canRecover=(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
+        const canRecover=!trial&&(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
         memory=readMemory(this.getContext());
         memory.tasks[index]={status:canRecover?'cooldown':'failed',
           code:err instanceof ApiFault?err.code:'unknown',

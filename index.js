@@ -1,5 +1,5 @@
 import {chatScopeKey} from './chat-scope.js';
-import {defaultSettings,summaryTimeoutSeconds,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
+import {memorySettings,staleHiddenIndices,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
 import {SummaryQueue} from './queue.js';
 import {listSummaryModels} from './api.js';
@@ -23,22 +23,19 @@ let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
 function getSettings(){
-  if(settings)return settings;
-  const raw=getContext()?.extensionSettings?.[SETTINGS_KEY];
-  const base=defaultSettings();
-  if(raw&&typeof raw==='object'){
-    settings={...base,...raw,api:{...base.api,...raw.api,timeoutSeconds:summaryTimeoutSeconds(raw.api)},
-      summary:{...base.summary,...raw.summary},extraction:{...base.extraction,...raw.extraction},
-      injection:{...base.injection,...raw.injection},
-      vector:{...base.vector,...raw.vector},retrieval:{...base.retrieval,...raw.retrieval},
-      prompts:{...base.prompts,...raw.prompts}};
-  }else settings=base;
-  // Retire legacy per-section injection flags. Search toggles now control both
-  // retrieval and delivery; stale false flags must never silently block them.
-  delete settings.api.timeout;
-  delete settings.injection.retrieval;
-  delete settings.injection.vector;
-  return settings;
+  return settings??=memorySettings(getContext()?.extensionSettings?.[SETTINGS_KEY]);
+}
+// The wrapper exported by ST 1.13.x is named getMaxContextSize; in newer ST
+// getMaxPromptTokens is the exact generation allowance before other extensions.
+async function hostInputBudget(ctx){
+  try{
+    const host=await import('/script.js');
+    const read=host.getMaxPromptTokens||host.getMaxContextSize;
+    const n=typeof read==='function'?Number(read()):0;
+    if(Number.isFinite(n)&&n>0)return n;
+  }catch{/* Unit tests and embedded hosts may not expose the wrapper. */}
+  const fallback=Number(ctx?.maxContext);
+  return Number.isFinite(fallback)&&fallback>0?fallback:undefined;
 }
 function warnRestore(error){
   globalThis.toastr?.warning?.(error?.message||'请重新启用插件后恢复已隐藏正文','剧情记忆 · 正文恢复');
@@ -63,7 +60,10 @@ function saveSettings(next){
   }
   inject();
   if(stopping)void restoreForStop();
-  else queue?.resume();
+  else{
+    void queue?.protectOriginals(ctx).catch(()=>{});
+    queue?.resume();
+  }
 }
 function inject(preserveCurrent=false){
   const ctx=getContext();
@@ -82,8 +82,8 @@ function inject(preserveCurrent=false){
     installedInjectionScope=scope;
   }
   if(hostStopping||!cfg.enabled)return;
-  void injectionTextWithinBudget(peekMemory(ctx),ctx.chat,cfg,[],[],
-    text=>countTokens(ctx,text),null,ctx.name1).then(text=>{
+  void hostInputBudget(ctx).then(budget=>injectionTextWithinBudget(peekMemory(ctx),ctx.chat,cfg,[],[],
+    text=>countTokens(ctx,text),null,ctx.name1,budget)).then(text=>{
     const live=getContext();
     if(revision!==injectionRevision||chatKey!==chatScopeKey(live)||scope!==live?.chatMetadata)return;
     ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
@@ -91,12 +91,21 @@ function inject(preserveCurrent=false){
     installedInjectionScope=scope;
   }).catch(()=>{/* A tokenizer failure must never inject an unchecked archive. */});
 }
-async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent){
+async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent,budget,abort){
   if(!ctx?.setExtensionPrompt||!isCurrent())return false;
   const usage={};
   const text=await injectionTextWithinBudget(
-    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1);
+    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1,budget);
   if(!isCurrent())return false;
+  if(peekMemory(ctx).revision!==memory.revision)throw Error('记忆在生成前发生变化');
+  if(staleHiddenIndices(memory,ctx.chat,usage.coveredFloors).length){
+    // ST already filtered its live message array before interceptors. Don't
+    // reinsert raw text and bypass formatter/regex; safely abort this rare race.
+    abort?.(true);
+    await queue?.protectOriginals(ctx,usage.coveredFloors).catch(()=>{});
+    if(isCurrent())globalThis.toastr?.warning?.('记忆预算或来源刚变化，请重试生成；如仍有隐藏原文，可在摘要页恢复。','剧情记忆');
+    return false;
+  }
   ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
   lastInjection={chatKey:chatScopeKey(ctx),text,at:Date.now()};
   installedInjectionScope=ctx.chatMetadata;
@@ -239,7 +248,7 @@ async function onGeneration(key,scope){
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  if(hostStopping||skipsRecall(type))return;
+  if(hostStopping||String(type||'').toLowerCase()==='quiet')return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
   const key=chatScopeKey(ctx),scope=ctx.chatMetadata,memory=peekMemory(ctx);
@@ -255,7 +264,7 @@ async function generateInterceptor(_chat,_contextSize,_abort,type){
     const latestUser=[...(ctx.chat||[])].reverse().find(x=>x?.is_user&&!x?.is_system);
     const query=String(latestUser?.mes||'');
     let vectors=[];
-    if(cfg.vector.enabled&&query.trim()){
+    if(!skipsRecall(type)&&cfg.vector.enabled&&query.trim()){
       // A slow embedding/rerank API must not stall the next story response.
       // Keyword retrieval remains available when semantic recall times out.
       vectors=await recallWithDeadline(signal=>recall(ctx,memory,cfg,query,signal));
@@ -265,13 +274,23 @@ async function generateInterceptor(_chat,_contextSize,_abort,type){
     if(latestUser&&!current?.chat?.includes(latestUser))return;
     const activeMemory=current?.chatMetadata?.[META_KEY]===memory?memory:peekMemory(current);
     let history=[];
-    if(cfg.retrieval?.enabled!==false){
+    if(!skipsRecall(type)&&cfg.retrieval?.enabled!==false){
       try{
         history=recallHistory(current,activeMemory,query,vectors,
           cfg.retrieval.maxHits,cfg.retrieval.maxSources??3);
       }catch{/* Damaged indexes must not affect roleplay. */}
     }
-    installed=await injectForGeneration(current,cfg,cfg.retrieval?.enabled!==false?[]:vectors,history,activeMemory,isCurrent);
+    installed=await injectForGeneration(current,cfg,cfg.retrieval?.enabled!==false?[]:vectors,history,activeMemory,isCurrent,
+      Number(_contextSize)>0?Number(_contextSize):await hostInputBudget(current),_abort);
+  }catch{
+    if(isCurrent()){
+      ctx.setExtensionPrompt?.('story_memory_injection_v1','',1,10000,false,0,null);
+      if(ctx.chat?.some(row=>row?.is_system&&row.extra?.story_memory_hidden)){
+        _abort?.(true);
+        await queue?.protectOriginals(ctx,new Set()).catch(()=>{});
+        globalThis.toastr?.warning?.('暂时无法核对记忆与隐藏原文，请重试生成。','剧情记忆');
+      }
+    }
   }finally{
     if(!installed&&generationInjectionRevision===revision)releaseGenerationInjection();
   }
@@ -330,11 +349,11 @@ function init(){
   vectorIndexer=new VectorIndexScheduler(getContext,getSettings,undefined,
     {onStatus:()=>ui?.updateVectorStatus?.()});
   queue=new SummaryQueue(getContext,()=>hostStopping?{enabled:false}:getSettings(),afterQueueChanged,
-    {verifyRestore:verifyRestoredChat});
+    {verifyRestore:verifyRestoredChat,hostBudget:hostInputBudget});
   ui=mountUI({context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
     addManual:add,editManual:edit,removeManual:remove,
     correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,
-    lastInjection:()=>lastGenerationInjection,vectorStatus:()=>vectorIndexer.status(),
+    lastInjection:()=>lastGenerationInjection,hostBudget:hostInputBudget,vectorStatus:()=>vectorIndexer.status(),
     editLeaf,deleteLeaf,resumeLeaf,editChapter,deleteChapter,mergeEntity,unmergeAlias,queue,indexNow,fetchSummaryModels,
     previewHistory:(ctx,memory,previewCfg)=>{
       const settings=previewCfg||getSettings();
@@ -354,7 +373,7 @@ function init(){
       queue.cancel(false);vectorIndexer.cancel();lastIndexedRevisionKey='';ui?.resetChatView?.();
     }
     rememberChatMessages();scheduleVectorWhenChanged();inject();ui?.refresh();refreshButtonStatus();
-    void queue.restoreStale(now).catch(()=>{}).finally(()=>{
+    void queue.protectOriginals(live).catch(()=>{}).finally(()=>{
       if(now===chatScopeKey(getContext())){queue.resume();notifyFailures();}
     });
   };
@@ -367,8 +386,11 @@ function init(){
     setTimeout(()=>void onGeneration(key,scope),500);
   });
   if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,releaseGenerationInjection);
-  if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,(type,_options,dryRun)=>{
-    if(!dryRun&&String(type||'').toLowerCase()!=='quiet')releaseGenerationInjection();
+  if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,async(type,_options,dryRun)=>{
+    if(dryRun||hostStopping||String(type||'').toLowerCase()==='quiet')return;
+    releaseGenerationInjection();
+    // Await recovery before the host filters hidden messages out of the prompt.
+    await queue.protectOriginals(getContext()).catch(()=>{});
   });
   for(const name of ['MESSAGE_SENT','MESSAGE_RECEIVED']){
     if(ctx.eventTypes[name])ctx.eventSource.on(ctx.eventTypes[name],rememberChatMessages);
@@ -377,7 +399,7 @@ function init(){
     if(ctx.eventTypes[name])ctx.eventSource.on(ctx.eventTypes[name],()=>afterSourceChanged(name));
   }
   ensureButton();inject();scheduleVectorWhenChanged(true);
-  queue.resume();notifyFailures();
+  void queue.protectOriginals(ctx).catch(()=>{}).finally(()=>{queue.resume();notifyFailures();});
   // Only rescan the button if the host replaces its quick reply strip.
   let observer=null;
   const attach=()=>{
