@@ -1,4 +1,4 @@
-import {pendingFloors,automaticFloorIndices,leafValid,taskForFloor} from './core.js';
+import {DEFAULT_SUMMARY_DELAY,pendingFloors,automaticFloorIndices,leafValid,taskForFloor} from './core.js';
 
 import {chevronIcon} from './ui-chevron.js';
 
@@ -39,7 +39,7 @@ export function describeTaskError(task){
 }
 export function pendingGroups(memory,chat,config){
   const pending=pendingFloors(memory,chat);
-  const eligible=new Set(automaticFloorIndices({...memory,tasks:{}},chat,config.summary?.delayFloors??3));
+  const eligible=new Set(automaticFloorIndices({...memory,tasks:{}},chat,config.summary?.delayFloors??DEFAULT_SUMMARY_DELAY));
   const groups={failed:[],cooldown:[],running:[],ready:[],delay:[]};
   for(const i of pending){
     const task=taskForFloor(memory,chat,i);

@@ -244,3 +244,79 @@ test('host persona propagates through the token-checked injection and both host 
   assert.match(payload,/玩家的斗篷/);
   assert.ok(payload.length<=cfg.injection.budget*3);
 });
+
+test('automatic character records never read the array index as a historical flag',()=>{
+  const {chat,memory,add}=historyState();
+  add('两人巡逻',{characters:[
+    {name:'银叶队长',presence:'present',status:'巡逻'},
+    {name:'白石向导',presence:'present',status:'领路'}
+  ]});
+  const cfg=config(16000);cfg.injection.characters=true;
+  const out=section(injectionText(memory,chat,cfg),'人物');
+  assert.match(out,/"status":"巡逻"/);assert.match(out,/"status":"领路"/);
+  assert.doesNotMatch(out,/状态待核对|当前待办/);
+});
+
+test('cold inventory is bounded, loses to the story, and recalled details replace the name',()=>{
+  const {chat,memory,add}=historyState();
+  add('遇到旧物',{items:[{name:'失落的赤铜罗盘',description:'唯一一件赤铜罗盘的详情'}]});
+  for(let i=0;i<72;i++)add('新道具',{items:[{name:'工坊收藏品'+String(i).padStart(2,'0'),description:'普通陈列道具'}]});
+  const cfg=config(16000), report={};
+  const initial=injectionText(memory,chat,cfg,[],[],report);
+  const catalog=report.sections.find(x=>x.cold);
+  assert.ok(catalog.selected<=12&&catalog.omitted>0);
+  assert.doesNotMatch(initial,/唯一一件赤铜罗盘的详情/);
+  chat.push({is_user:false,mes:'试试找那件失落的赤铜罗盘',swipe_id:0},{is_user:true,mes:'去看看'});
+  const recalled=injectionText(memory,chat,cfg);
+  assert.match(section(recalled,'本轮提及的档案'),/唯一一件赤铜罗盘的详情/);
+  assert.equal(recalled.split('失落的赤铜罗盘').length-1,1);
+  cfg.injection.inventory=false;
+  const blocked=injectionText(memory,chat,cfg,[],[{key:'entity:items:items:0:12345678',text:'不该发送的失落的赤铜罗盘'}]);
+  assert.doesNotMatch(blocked,/失落的赤铜罗盘|工坊收藏品/);
+});
+
+test('same-named records and short aliases do not trigger automatic promotion',()=>{
+  const {chat,memory,add}=historyState();
+  add('两份同名档案',{items:[{name:'青灰石雕',description:'旧雕像详情'}],
+    scenes:[{name:'青灰石雕',description:'地标详情'}],characters:[{name:'小七',description:'短名档案'}]});
+  for(let i=0;i<46;i++)add('新档案',{items:[{name:'一般物品'+i}],scenes:[{name:'一般地点'+i}],characters:[{name:'一般角色'+i}]});
+  chat.push({is_user:true,mes:'找青灰石雕和小七'});
+  const cfg=config(16000);cfg.injection.characters=true;
+  assert.equal(section(injectionText(memory,chat,cfg),'本轮提及的档案'),'');
+});
+
+test('latest known scene is rankable while a newer reply is unsettled, never marked confirmed',async()=>{
+  const {storyLocationState,deriveState}=await import('../core.js');
+  const {chat,memory,add}=historyState();
+  add('在城堡大厅',{location:'城堡大厅',scenes:[{name:'城堡大厅',status:'安静'}]});
+  assert.equal(storyLocationState(deriveState(memory,chat),memory,chat).confirmed,true);
+  chat.push({is_user:true,mes:'我走出门'});
+  assert.deepEqual(storyLocationState(deriveState(memory,chat),memory,chat),
+    {name:'城堡大厅',confirmed:false,unprocessed:1});
+  add('新摘要但地点没有确定');
+  assert.equal(storyLocationState(deriveState(memory,chat),memory,chat).confirmed,false);
+});
+
+test('automatic delay 1 protects only newest AI reply, while 3 recent replies remain visible',async()=>{
+  const {automaticFloorIndices,hideReadyIndices,userFingerprint}=await import('../core.js');
+  const {chat,memory,add}=historyState();for(let i=0;i<4;i++)add('摘要 '+i);
+  const settings=defaultSettings();const first=freshMemory();
+  assert.deepEqual(automaticFloorIndices(first,chat,settings.summary.delayFloors),[0,1,2]);
+  const withPrevious=commitLeaf(first,2,messageFingerprint(chat[2]),normalizeDelta({summary:'已整理'}),userFingerprint(chat,2),true);
+  assert.deepEqual(hideReadyIndices(withPrevious,chat,settings),[]);
+  chat[3]={...chat[3],mes:'最新楼重抽',swipe_id:1};
+  assert.ok(!automaticFloorIndices(withPrevious,chat,settings.summary.delayFloors).includes(3));
+});
+
+test('direct entity search recall uses canonical stale fields, not the raw indexed owner',async()=>{
+  const {deriveState}=await import('../core.js');
+  const {chat,memory,add}=historyState();
+  add('收下物品',{items:[{name:'银戒指',owner:'主角',status:'戴着'}]});
+  const id=deriveState(memory,chat).items[0].entity_id;
+  chat.push({is_user:true,mes:'把银戒指交出去'});
+  const cfg=config(16000);
+  const out=injectionText(memory,chat,cfg,[],[{key:'entity:items:'+id,text:'[当前实体] {"owner":"主角"}'}]);
+  assert.match(out,/"记录时持有者":"主角"/);
+  assert.doesNotMatch(out,/"owner"|"当前实体"/);
+  assert.equal((out.match(/"name":"银戒指"/g)||[]).length,1);
+});

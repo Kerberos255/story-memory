@@ -288,7 +288,7 @@ test('summary settings expose delayed floor count and automatic hiding toggle',(
  const delay=walk(dialog).find(x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
  assert.ok(delay);
  const delayInput=walk(delay).find(x=>x.tag==='input');
- assert.equal(delayInput.value,'3');
+ assert.equal(delayInput.value,'1');
  delayInput.value='4';
  const toggle=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='摘要完成后自动隐藏'));
  assert.ok(toggle);const checkbox=walk(toggle).find(x=>x.tag==='input');
@@ -342,7 +342,7 @@ test('restore defaults keeps connection secrets and remembers, asks before repla
     assert.equal(cfg.api.maxTokens,null);
      assert.equal(cfg.summary.autoHide,true);
      assert.equal(cfg.autoSummary,true);
-    assert.equal(cfg.summary.delayFloors,3);
+    assert.equal(cfg.summary.delayFloors,1);
     assert.equal(cfg.prompts.summaryFull,'');
     assert.equal(cfg.api.mode,'custom');
     assert.equal(cfg.api.key,'synthetic-not-a-real-key');
@@ -791,7 +791,7 @@ test('entity merge panel aligns with other full-width cards and preserves inline
   const selectPage=label=>find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent===label)).fire('click');
   for(const page of ['物品','角色']){
     selectPage(page);
-    const list=find(dialog,x=>x.className==='sm-record-list');
+    const list=find(dialog,x=>x.className?.startsWith('sm-record-list'));
     const panel=find(dialog,x=>x.className==='sm-manual sm-entity-merge-panel');
     const manual=find(dialog,x=>x.className==='sm-manual');
     assert.ok(list&&panel&&manual,page+' should have both merge and add panels');
@@ -1283,7 +1283,7 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
     walk(x).some(y=>y.textContent===label)).fire('click');
   for(const page of ['物品','场景','角色','计划']){
     selectPage(page);
-    const current=find(dialog,x=>x.className==='sm-record-list');
+    const current=find(dialog,x=>x.className?.startsWith('sm-record-list'));
     const card=find(current,x=>x.className==='sm-record');
     assert.ok(card,page+' needs a record card');
     assert.equal(find(card,x=>x.className==='sm-entity-drawer-root'),undefined);
@@ -1300,18 +1300,16 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
      assert.ok(walk(details).every(x=>x.className!=='sm-entity-hint'||x.parent?.className==='sm-entity-merge-content'));
   }
   selectPage('计划');
-  const plans=find(dialog,x=>x.className==='sm-record-list');
-  const planCard=find(plans,x=>x.className==='sm-record');
-  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='计划记录'));
+  const planCard=walk(dialog).find(x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent==='找回钥匙'));
+  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='进行中与伏笔'));
+  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='已完成／已结束'));
+  assert.ok(find(planCard,x=>x.className?.includes('sm-collection-secondary')&&x.textContent==='上午 · 广场'));
   const status=find(planCard,x=>x.className?.startsWith('sm-record-status'));
   assert.equal(status?.textContent,'已完成');
   assert.ok(status.className.includes('is-complete'));
   const description=find(planCard,x=>x.className==='sm-record-text');
   assert.equal(description?.textContent,'钥匙已经找回。');
-  const facts=find(planCard,x=>x.className==='sm-entity-facts');
-  assert.ok(facts);
-  assert.ok(walk(facts).some(x=>x.textContent==='位置：'));
-  assert.ok(walk(facts).some(x=>x.textContent==='时间：'));
+  assert.equal(find(planCard,x=>x.className==='sm-entity-facts'),undefined,'collapsed time/location are not repeated');
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-entity-facts\{display:flex;flex-wrap:wrap/);
   assert.match(css,/\.sm-entity-fact-value\{min-width:0;overflow-wrap:anywhere/);
@@ -1629,7 +1627,7 @@ test('restored defaults remain only a draft and can be discarded without saving'
     assert.equal(writes,0);
     assert.ok(find(dialog,x=>x.className==='sm-settings-draft-note'));
     const delay=find(dialog,x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
-    assert.equal(find(delay,x=>x.tag==='input').value,'3');
+    assert.equal(find(delay,x=>x.tag==='input').value,'1');
     nav('摘要').fire('click');
     assert.ok(nav('设置').className.includes('is-current'),'declined discard must keep reset draft');
     nav('摘要').fire('click');
@@ -1796,7 +1794,7 @@ test('background refresh preserves expanded floor and entity cards across page c
   view.refresh();
   card=find(dialog,x=>x.tag==='details'&&x.attrs['data-record-key']?.startsWith('entity:items:'));
   assert.equal(card.open,true,'entity card stays open');
-  const chip=find(card,x=>x.className?.includes('sm-meta-chip')&&x.textContent.includes('守卫'));
+  const chip=find(card,x=>x.className==='sm-inventory-place'&&x.textContent.includes('守卫'));
   assert.ok(chip,'owner visible while collapsed');
   assert.ok(find(card,x=>x.className==='sm-entity-tabs'));
   view.resetChatView();
@@ -2348,4 +2346,21 @@ test('switching chat clears the open old preview and does not show its snapshot 
  assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
  btn('预览发送内容').fire('click');
  assert.equal(btn('查看上轮提交给酒馆的记忆'),undefined);
+}));
+
+test('scene badges distinguish confirmed location from the last known place on unprocessed dialogue',()=>withUI(body=>{
+  const chat=[{is_user:false,mes:'来到老车站',swipe_id:0}];
+  const ctx={chat,getCurrentChatId:()=> 'scene-freshness-layout'};
+  const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
+    summary:'抵达老车站',location:'老车站',scenes:[{name:'老车站',location:'老车站'}]
+  }));
+  const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,queue:{busy:false}});
+  view.open();
+  const dialog=body.children[0].shadow.children[1];
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='场景')).fire('click');
+  assert.ok(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='当前所在'));
+  chat.push({is_user:true,mes:'从车站出发'});
+  view.refresh(true);
+  assert.ok(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='最近已知地点'));
+  assert.equal(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='当前所在'),undefined);
 }));

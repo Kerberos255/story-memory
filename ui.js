@@ -1,5 +1,5 @@
 import {chatScopeKey} from './chat-scope.js';
-import {defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,storyLocationState,isClosedPlanStatus,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -370,7 +370,13 @@ export function mountUI(api){
     if(!entries.length)return;
     const target=options.container||body,scope=options.scope||type||heading;
     if(!options.hideHeading)target.append(sectionTitle(heading));
-    const list=el('div','sm-record-list'+(options.timeline?' is-timeline':''));
+    const list=el('div','sm-record-list'+(options.timeline?' is-timeline':'')+(options.inventory?' is-inventory':''));
+    if(options.inventory){
+      const labels=el('div','sm-inventory-head');
+      labels.setAttribute('aria-hidden','true');
+      labels.append(el('span','','物品'),el('span','','归属 · 位置'),el('span','','状态'));
+      list.append(labels);
+    }
     for(const entry of entries){
       const value=extract(entry);
       const key=scope==='floor'?'floor:'+entry.sourceIndex:
@@ -393,13 +399,22 @@ export function mountUI(api){
       }
       headingCopy.append(titleRow);
       if(value.subtitle)headingCopy.append(el('small','sm-record-subtitle',value.subtitle));
+      if(value.secondary)headingCopy.append(el('small','sm-record-subtitle sm-collection-secondary',value.secondary));
       head.append(headingCopy);
+      if(options.inventory){
+        const place=el('span','sm-inventory-place'+(value.place?'':' is-empty'),value.place||'');
+        if(!value.place)place.setAttribute('aria-hidden','true');
+        head.append(place);
+      }
       if(value.status){
         const done=/^(?:已完成|完成|已解决|已关闭|已取消|已放弃|done|completed|resolved|closed|cancelled)$/i.test(String(value.status).trim());
         head.append(el('span','sm-record-status'+(done?' is-complete':''),value.status));
       }
+      if(options.inventory&&!value.status){
+        const dash=el('span','sm-inventory-empty-status','—');dash.setAttribute('aria-hidden','true');head.append(dash);
+      }
       head.append(svg('chevron'));
-      if(options.timeline||scope==='chapter')head.setAttribute('data-reading-focus',key);
+      if(options.timeline||options.collection||scope==='chapter')head.setAttribute('data-reading-focus',key);
       details.append(head);
       if(value.description||!value.facts?.length)details.append(el('p','sm-record-text',value.description||'暂无详情'));
       if(value.facts?.length){
@@ -870,33 +885,56 @@ export function mountUI(api){
     update();root.append(tabs,panels);return root;
   }
   function renderCollection(kind,heading,caption){
-    const ctx=api.context(),mem=api.memory(),state=deriveState(mem,ctx?.chat||[]);
+    const ctx=api.context(),mem=api.memory(),chat=ctx?.chat||[],state=deriveState(mem,chat);
     title(heading,caption);
-    const entries=(state[kind]||[]).filter(x=>!x.manual);
-    const visibleCount=collectionLimits.get(kind)||60;
+    const location=storyLocationState(state,mem,chat);
+    const sceneMatch=kind==='scenes'&&location.name&&
+      (state.scenes||[]).find(x=>!x.manual&&entityNameKey(x.name)===entityNameKey(location.name));
+    const group=entity=>kind==='plans'?Number(isClosedPlanStatus(entity.status)):
+      kind==='characters'?({present:0,absent:1}[entity.presence]??2):0;
+    const entries=(state[kind]||[]).filter(x=>!x.manual).sort((a,b)=>{
+      if(sceneMatch){const rank=Number(b===sceneMatch)-Number(a===sceneMatch);if(rank)return rank;}
+      if(kind==='plans'||kind==='characters')return group(a)-group(b)||(b.sourceIndex??-1)-(a.sourceIndex??-1);
+      return 0;
+    });
+    const visibleCount=collectionLimits.get(kind)||60,visible=entries.slice(0,visibleCount);
     const rules=Object.entries(mem.entityAliases?.[kind]||{});
-    recordCards(kind==='plans'?'计划记录':'当前'+heading,entries.slice(0,visibleCount),x=>({
-      title:x.name,
-      subtitle:x.lockConflicts?.length?'锁定字段与新剧情有冲突':x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 个字段':
-        x.correctionStale?'新剧情已更新部分人工纠错':x.manualCorrection?'当前状态 · 人工确认':'',
-      description:x.description||'',status:x.status||'',
-      tags:[
-        ...(kind==='characters'&&x.presence==='present'?[{label:'● 在场',tone:'present'}]:
-          kind==='characters'&&x.presence==='absent'?[{label:'○ 不在场'}]:[]),
-        ...(kind==='items'&&x.owner?[{label:'归属：'+x.owner}]:[]),
-        ...(x.location?[{label:'📍 '+x.location}]:[]),
-        ...(x.lockConflicts?.length?[{label:'⚠ 锁定冲突',tone:'conflict'}]:
-          x.lockedFields?.length?[{label:'已锁定 '+x.lockedFields.length+' 项'}]:[])
-      ],
-      knowledge:kind==='characters'?x.knowledge||[]:[],
-      facts:[
-        ['位置',x.location],['归属',x.owner],['关系',x.relationship],
-        ['数量',Number.isFinite(x.quantity)?String(x.quantity):''],
-        ['时间',x.time],
-        ['在场',kind==='characters'&&x.presence==='present'?'当前在场':
-          kind==='characters'&&x.presence==='absent'?'当前不在场':'']
-      ].filter(([,value])=>value!==undefined&&value!==null&&value!=='')
-    }),null,x=>entityDrawer(kind,x,entries,rules),{scope:'entity:'+kind,lazyDetails:true});
+    const join=(...values)=>[...new Set(values.filter(Boolean))].join(' · ');
+    const extract=x=>{
+      const label=x.lockConflicts?.length?'⚠ 锁定冲突':x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 项':'';
+      const knownScene=x===sceneMatch,showLocation=kind!=='scenes'||entityNameKey(x.location)!==entityNameKey(x.name);
+      const stale=location.unprocessed>(x.sourceIndex??-1);
+      return {
+        title:x.name,status:x.status||'',description:x.description||'',
+        subtitle:x.correctionStale?'新剧情已更新部分人工纠错':x.manualCorrection?'人工确认过的记录':'',
+        place:kind==='items'?join(x.owner,x.location):'',
+        secondary:kind==='plans'?join(x.time,x.location):
+          kind==='characters'?join(x.relationship,x.location):kind==='scenes'&&showLocation?x.location:'',
+        tags:[
+          ...(kind==='items'&&Number.isFinite(x.quantity)?[{label:'×'+x.quantity,tone:'quantity'}]:[]),
+          ...(kind==='plans'&&x.kind==='suspense'?[{label:'伏笔',tone:'suspense'}]:[]),
+          ...(kind==='characters'&&x.presence==='present'?[{label:stale?'记录在场':'在场',tone:stale?'':'present'}]:
+            kind==='characters'&&x.presence==='absent'?[{label:stale?'记录不在场':'不在场'}]:[]),
+          ...(kind==='characters'&&x.knowledge?.length?[{label:'知情 '+x.knowledge.length}]:[]),
+          ...(knownScene?[{label:location.confirmed?'当前所在':'最近已知地点',tone:location.confirmed?'present':''}]:[]),
+          ...(label?[{label,tone:x.lockConflicts?.length?'conflict':''}]:[])
+        ],
+        ...(knownScene?{meta:location.confirmed?'地点来自最新已核对摘要':'新剧情还未确认位置，不代表角色仍在这里'}:{}),
+        knowledge:kind==='characters'?x.knowledge||[]:[],
+        facts:[
+          ['时间',kind!=='plans'?x.time:''],
+          ['记录状态',stale&&(kind==='plans'||kind==='scenes')?'新剧情尚未整理，以最近原文为准':''],
+        ].filter(([,value])=>value)
+      };
+    };
+    const options={scope:'entity:'+kind,lazyDetails:true,collection:true,inventory:kind==='items'};
+    const cards=(label,rows)=>recordCards(label,rows,extract,null,x=>entityDrawer(kind,x,entries,rules),options);
+    if(kind==='plans'||kind==='characters'){
+      const older=location.unprocessed>=0;
+      const labels=kind==='plans'?[older?'未完结记录（待核对）':'进行中与伏笔','已完成／已结束']:
+        [older?'记录为在场':'在场',older?'记录为不在场':'不在场','未确认'];
+      labels.forEach((label,i)=>cards(label,visible.filter(x=>group(x)===i)));
+    }else cards(kind==='items'?'物品清单':'场景档案',visible);
     if(entries.length>visibleCount)body.append(button('加载更多'+heading+'（还有 '+(entries.length-visibleCount)+' 条）',()=>{
       collectionLimits.set(kind,visibleCount+60);render();
     },'sm-btn sm-btn-text'));
@@ -1107,7 +1145,7 @@ export function mountUI(api){
     const hide=switchRow('摘要完成后自动隐藏',cfg.summary.autoHide??true,
       '仅隐藏确认已摘要的旧楼层，原文仍可恢复');
     const recent=field('保留正文',cfg.summary.keepRecent,'number');
-    const delay=field('延迟摘要',cfg.summary.delayFloors??3,'number');
+    const delay=field('延迟摘要',cfg.summary.delayFloors??DEFAULT_SUMMARY_DELAY,'number');
     recent.input.min='0';recent.input.max='50';delay.input.min='0';delay.input.max='50';
     recent.input.setAttribute('aria-label','保留正文（AI 楼层）');
     delay.input.setAttribute('aria-label','延迟摘要（AI 楼层）');
@@ -1547,16 +1585,19 @@ export function mountUI(api){
       breakdownList.replaceChildren();
       const sections=usage.sections||[];
       let selected=0,skippedBudget=0,skippedDuplicate=0,skippedEmpty=0;
+      const cold=sections.find(x=>x.cold);
       for(const section of sections){
-        selected+=section.selected;
-        skippedBudget+=section.skippedBudget||0;
-        skippedDuplicate+=section.skippedDuplicate||0;
-        skippedEmpty+=section.skippedEmpty||0;
+        if(!section.cold){
+          selected+=section.selected;
+          skippedBudget+=section.skippedBudget||0;
+          skippedDuplicate+=section.skippedDuplicate||0;
+          skippedEmpty+=section.skippedEmpty||0;
+        }
         const row=el('div','sm-injection-breakdown-row');
         const details=[
-          section.selected+' 条已选',
+          section.selected+(section.cold?' 个名称已列入':' 条已选'),
           section.chars.toLocaleString()+' 字符',
-          ...(section.skippedBudget?['容量不足 '+section.skippedBudget+' 条']:[]),
+          ...(section.skippedBudget?[section.cold?'名录未列 '+section.skippedBudget+' 条':'容量不足 '+section.skippedBudget+' 条']:[]),
           ...(section.skippedDuplicate?['重复 '+section.skippedDuplicate+' 条']:[]),
           ...(section.skippedEmpty?['空记录 '+section.skippedEmpty+' 条']:[])
         ];
@@ -1579,7 +1620,8 @@ export function mountUI(api){
       skippedLabel.textContent=usage.tokenLimitFailed
         ?'本次记忆未发送：反复校验后仍无法满足 Token 限制。'
         :'本轮候选 '+(selected+skipped)+' 条 · 已选 '+selected+' 条 · 跳过 '+skipped+
-          ' 条（容量不足 '+skippedBudget+'、重复 '+skippedDuplicate+'、空记录 '+skippedEmpty+'）';
+          ' 条（容量不足 '+skippedBudget+'、重复 '+skippedDuplicate+'、空记录 '+skippedEmpty+'）'+
+          (cold?' · 名录补 '+cold.selected+' 个，仍未覆盖 '+cold.omitted+' 个':'');
       breakdownTitle.textContent='按类别查看选中与跳过 · '+sections.length+' 类';
     };
     breakdown.append(breakdownList);

@@ -1,7 +1,7 @@
 import {chatScopeKey} from './chat-scope.js';
 import {ApiFault} from './api.js';
 import {summarizeFloor,summarizeChapter} from './summary-workflow.js';
-import {peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression} from './core.js';
+import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression} from './core.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const BACKOFF_MS=[30000,120000,300000];
 const isTransient=err=>err instanceof ApiFault&&
@@ -38,7 +38,7 @@ export class SummaryQueue{
   enqueueAutomatic(limit=100){
     const ctx=this.getContext(),cfg=this.getSettings();
     if(!ctx||!cfg.enabled||!cfg.autoSummary)return;
-    this.enqueue(automaticFloorIndices(peekMemory(ctx),ctx.chat,cfg.summary?.delayFloors??3).slice(0,Math.max(1,limit)),true);
+    this.enqueue(automaticFloorIndices(peekMemory(ctx),ctx.chat,cfg.summary?.delayFloors??DEFAULT_SUMMARY_DELAY).slice(0,Math.max(1,limit)),true);
   }
   /** Recover interrupted tasks without needing another message to be generated. */
   resume(){
@@ -67,7 +67,7 @@ export class SummaryQueue{
     if(!ctx||!key||!cfg.enabled||!cfg.autoSummary)return;
     let due=Infinity;
     const memory=peekMemory(ctx),chat=ctx.chat||[];
-    const eligible=automaticFloorIndices({...memory,tasks:{}},chat,cfg.summary?.delayFloors??3);
+    const eligible=automaticFloorIndices({...memory,tasks:{}},chat,cfg.summary?.delayFloors??DEFAULT_SUMMARY_DELAY);
     for(const i of eligible){
       const task=taskForFloor(memory,chat,i);
       if(task?.status==='cooldown'&&Number.isFinite(task.nextRetryAt))
@@ -78,7 +78,7 @@ export class SummaryQueue{
       this.retryTimer=null;
       if(key!==this.currentKey())return;
       const live=this.getContext(),snapshot=peekMemory(live);
-      const dueItems=automaticFloorIndices(snapshot,live.chat||[],cfg.summary?.delayFloors??3)
+      const dueItems=automaticFloorIndices(snapshot,live.chat||[],cfg.summary?.delayFloors??DEFAULT_SUMMARY_DELAY)
         .filter(i=>{const task=taskForFloor(snapshot,live.chat,i);
           return task?.status==='cooldown'&&Number(task.nextRetryAt)<=Date.now();})
         .slice(0,5);
