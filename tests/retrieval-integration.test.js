@@ -36,7 +36,7 @@ test('pre-generation hook adds local historical evidence without any vector API'
   }finally{globalThis.document=originalDoc;globalThis.window=originalWindow;}
 });
 
-test('structured entity result remains in pre-generation injection even when source evidence is present',async()=>{
+test('pre-generation still recalls source evidence without leaking a disabled inventory section',async()=>{
   const chat=[
     {is_user:false,mes:'银戒指由艾琳保管。',swipe_id:0},
     {is_user:false,mes:'艾琳把银戒指交给主角。',swipe_id:0},
@@ -59,8 +59,8 @@ test('structured entity result remains in pre-generation injection even when sou
     await import('../index.js?entity-current-evidence');
     await globalThis.storyMemoryGenerationInterceptor();
     assert.equal(prompts.length,1);
-    assert.match(prompts[0].text,/\[当前实体\]/);
-    assert.match(prompts[0].text,/"owner":"主角"/);
+    assert.doesNotMatch(prompts[0].text,/\[当前实体\]|"owner"|"记录时持有者"/);
+    assert.match(prompts[0].text,/\[原文 #1\]/);
     assert.ok(prompts[0].text.includes('相关历史'));
   }finally{globalThis.document=originalDoc;globalThis.window=originalWindow;}
 });

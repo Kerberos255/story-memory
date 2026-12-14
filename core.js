@@ -11,10 +11,12 @@ export function summaryTimeoutSeconds(channel){
   return Number.isSafeInteger(saved)&&saved>0?saved:SUMMARY_TIMEOUT_DEFAULT;
 }
 
+export const DEFAULT_SUMMARY_DELAY=1;
+
 export function defaultSettings() {
   return {
     enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
-    summary: {keepRecent:3,autoHide:true,delayFloors:3,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
+    summary: {keepRecent:3,autoHide:true,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
     retrieval: {enabled:true,maxHits:5,maxSources:3},
@@ -732,6 +734,16 @@ function injectionState(memory,chat){
 }
 // These signals are existing, confirmed state fields; no story-text guessing,
 // remote classifier, new metadata, or additional request is introduced.
+export const isClosedPlanStatus=status=>/^(?:已完成|完成|已解决|已结束|已关闭|已取消|取消|已放弃|已终止|已揭晓|done|completed|resolved|cancelled|canceled|closed)$/i.test(String(status||'').trim());
+
+export function storyLocationState(state,memory,chat){
+  const latest=state.timeline.at(-1)?.sourceIndex??-1;
+  const user=chat.findLastIndex(m=>m?.is_user&&!m.is_system);
+  const unprocessed=Math.max(pendingFloors(memory,chat).at(-1)??-1,user>latest?user:-1);
+  const leaf=state.timeline.findLast(x=>String(x.location||'').trim());
+  return {name:leaf?.location||'',confirmed:Boolean(leaf&&leaf.sourceIndex===latest&&unprocessed<=latest),unprocessed};
+}
+
 function rankedCurrentEntities(entries,kind,lastKnownLocation,personaName=''){
   const place=String(lastKnownLocation||'').replace(/\s+/g,'').trim();
   const normalize=x=>String(x||'').replace(/\s+/g,'').trim();
@@ -755,12 +767,57 @@ function rankedCurrentEntities(entries,kind,lastKnownLocation,personaName=''){
       /^(?:主角|玩家|主人公|我|用户|\{\{user\}\})(?:的)?(?:背包|行囊|物品栏|身上|口袋|手中|腰间)$/.test(location);
   };
   const importance=entity=>kind==='scenes'?Number(Boolean(isCurrentScene(entity))):
-    kind==='items'?Number(Boolean(isHeld(entity))):0;
+    kind==='items'?Number(Boolean(isHeld(entity))):kind==='characters'?Number(entity.presence==='present'):0;
   const lastUpdate=entity=>Number.isSafeInteger(entity.sourceIndex)?entity.sourceIndex:-1;
   // Low priority first: injection selects from the end (high priority first).
   return [...entries].sort((a,b)=>importance(a)-importance(b)||
     Number(Boolean(a.manual))-Number(Boolean(b.manual))||
-    lastUpdate(a)-lastUpdate(b)).slice(-45);
+    lastUpdate(a)-lastUpdate(b));
+}
+
+// Local, deterministic lookup only. Alias resolution must have one owner across
+// all current records (even ones not allowed to be sent).
+function recentEntityMatches(state,chat){
+  const names=new Map();
+  for(const kind of entityKinds){
+    for(const entity of state[kind]||[]){
+      if(entity.manual||!entity.entity_id)continue;
+      for(const raw of [entity.name,...(entity.aliases||[])]){
+        const name=String(raw||'').normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
+        if([...name].length<3||!/[\p{L}]/u.test(name))continue;
+        if(!names.has(name))names.set(name,new Set());
+        names.get(name).add(entity.entity_id);
+      }
+    }
+  }
+  const user=chat.findLastIndex(x=>x?.is_user&&!x.is_system);
+  if(user<0||chat.slice(user+1).some(x=>x&&!x.is_user&&!x.is_system))return new Map();
+  const previous=chat.slice(0,user).findLast(x=>x&&!x.is_system&&!x.is_user);
+  const scores=new Map();
+  for(const [raw,score] of [[previous?.mes,1],[chat[user]?.mes,2]]){
+    const query=String(raw||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').slice(score===2?-800:-500);
+    const hits=[];
+    for(const [name,ids] of names){
+      let pos=query.indexOf(name);
+      while(pos>=0){
+        const end=pos+name.length;
+        const word=x=>/[a-z0-9_]/i.test(x||'');
+        if((!word(name[0])||!word(query[pos-1]))&&(!word(name.at(-1))||!word(query[end])))
+          hits.push({pos,end,ids});
+        pos=query.indexOf(name,pos+1);
+      }
+    }
+    // A longer matching name blocks shorter overlapping names, including when
+    // the longer one is ambiguous. This avoids promoting "北港塔" from "新北港塔".
+    hits.sort((a,b)=>(b.end-b.pos)-(a.end-a.pos)||a.pos-b.pos);
+    const accepted=[];
+    for(const hit of hits){
+      if(accepted.some(x=>hit.pos<x.end&&hit.end>x.pos))continue;
+      accepted.push(hit);
+      if(hit.ids.size===1)for(const id of hit.ids)scores.set(id,score);
+    }
+  }
+  return scores;
 }
 
 export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],diagnostics=null,maxChars=null,personaName='') {
@@ -787,50 +844,59 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
         publicState.记录时状态=publicState.status;
         delete publicState.status;
       }
-      if(kind==='items'){
-        for(const [field,label] of [['owner','记录时持有者'],['location','记录时位置'],['quantity','记录时数量']]){
+      if(kind==='items'||kind==='scenes'){
+        const fields=kind==='items'?[['owner','记录时持有者'],['location','记录时位置'],['quantity','记录时数量']]:
+          [['location','记录时位置']];
+        for(const [field,label] of fields){
           if(publicState[field]!==undefined){publicState[label]=publicState[field];delete publicState[field];}
         }
       }
-      publicState.状态待核对=kind==='items'||kind==='scenes'
-        ?'最新剧情尚未全部摘要，这些是记录时的状态；以新原文为准'
-        :'后续剧情尚未摘要，可能已完成或取消；不能视为当前待办，以最新原文为准';
+      publicState.状态待核对=true;
     }
-    return note(JSON.stringify(publicState));
+    const entry=note(JSON.stringify(publicState));
+    if(entity.entity_id)entry.entityKey='entity:'+kind+':'+entity.entity_id;
+    return entry;
   };
-  // High priority: user-authored memories and currently effective facts.
+  const location=storyLocationState(state,memory,chat);
+  const isStale=entity=>!entity.manual&&location.unprocessed>(entity.sourceIndex??-1);
+  const groups=[
+    ['characters','人物',cfg.characters,45],
+    ['plans','计划与伏笔',cfg.plans!==false,25],
+    ['items','物品',cfg.inventory,45],
+    ['scenes','场景',cfg.scenes,45],
+  ].filter(([, ,enabled])=>enabled).map(([kind,label,,limit])=>({
+    kind,label,limit,entries:rankedCurrentEntities((state[kind]||[]).filter(x=>
+      kind!=='plans'||x.manual||!isClosedPlanStatus(x.status)),kind,location.name,personaName)
+  }));
+  const scores=settings.retrieval?.enabled!==false?recentEntityMatches(state,chat):new Map();
+  const promoted=groups.flatMap(({kind,entries,limit})=>entries.slice(0,Math.max(0,entries.length-limit)).filter(x=>scores.has(x.entity_id))
+    .map(entity=>({kind,entity,score:scores.get(entity.entity_id)})))
+    .sort((a,b)=>b.score-a.score||(b.entity.sourceIndex??-1)-(a.entity.sourceIndex??-1)).slice(0,8);
+  const encode=(kind,entity)=>entityLine(entity,kind!=='characters'&&isStale(entity),kind);
   add('【人工补充记忆】',(memory.manual?.summaries||[]).slice(-12).map(x=>note(x.text)));
-  if(cfg.characters)add('【人物】',(state.characters||[]).slice(-45).map(entityLine));
-  const pending=pendingFloors(memory,chat);
-  const lastValidAi=state.timeline.length?state.timeline[state.timeline.length-1].sourceIndex:-1;
-  const lastUser=chat.findLastIndex(m=>m?.is_user&&!m.is_system);
-  const latestUnprocessed=Math.max(pending.at(-1)??-1,lastUser>lastValidAi?lastUser:-1);
-  const isStale=entity=>!entity.manual&&latestUnprocessed>(entity.sourceIndex??-1);
-  if(cfg.plans!==false){
-    const closed=/^(?:已完成|完成|已解决|已结束|已取消|取消|已放弃|已终止|已揭晓|done|completed|resolved|cancelled|canceled|closed)$/i;
-    // Both unprocessed user text and delayed AI summaries can change plans.
-    // Source order alone determines freshness: never guess plan completion by
-    // matching names in recent dialogue, and never present stale status as live.
-    const confirmed=[],unverified=[];
-    for(const plan of (state.plans||[]).filter(x=>x.manual||!closed.test(String(x.status||'').trim())).slice(-25)){
-      if(plan.manual||latestUnprocessed<=(plan.sourceIndex??-1)){
-        confirmed.push(entityLine(plan));
-      }else{
-        unverified.push(entityLine(plan,true));
-      }
-    }
-    add('【计划与伏笔】',confirmed);
-    add('【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',unverified);
+  add('【本轮提及的档案】',promoted.slice().reverse().map(({kind,entity})=>encode(kind,entity)));
+  for(const {kind,label,entries,limit} of groups){
+    const normal=entries.slice(-limit);
+    if(kind==='plans'){
+      add('【计划与伏笔】',normal.filter(x=>!isStale(x)).map(x=>encode(kind,x)));
+      add('【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',normal.filter(isStale).map(x=>encode(kind,x)));
+    }else add('【'+label+'】',normal.map(x=>encode(kind,x)));
   }
-  if(settings.retrieval?.enabled!==false)
-    add('【相关历史】',historyHits.map(x=>note(x.text)));
-  const locationLeaf=state.timeline.at(-1);
-  const latestKnownLocation=latestUnprocessed>(locationLeaf?.sourceIndex??-1)
-    ?'':locationLeaf?.location||'';
-  if(cfg.inventory)add('【物品】',rankedCurrentEntities(state.items||[],'items',latestKnownLocation,personaName)
-    .map(entity=>entityLine(entity,isStale(entity),'items')));
-  if(cfg.scenes)add('【场景】',rankedCurrentEntities(state.scenes||[],'scenes',latestKnownLocation,personaName)
-    .map(entity=>entityLine(entity,isStale(entity),'scenes')));
+  const allowedKinds=new Set(groups.map(x=>x.kind));
+  const currentEntities=new Map(groups.flatMap(({kind,entries})=>entries.filter(x=>x.entity_id)
+    .map(x=>['entity:'+kind+':'+x.entity_id,{kind,entity:x}])));
+  const recallLines=hits=>hits.flatMap(hit=>{
+    const key=String(hit.key||'');
+    if(key.startsWith('entity:')){
+      const record=currentEntities.get(key);
+      // Reuse current validation and stale formatting instead of replaying
+      // the search index's raw entity state as if it were live.
+      return record?[encode(record.kind,record.entity)]:[];
+    }
+    const kind=key.match(/^manual:(items|scenes|characters|plans):/)?.[1];
+    return !kind||allowedKinds.has(kind)?[note(hit.text)]:[];
+  });
+  if(settings.retrieval?.enabled!==false)add('【相关历史】',recallLines(historyHits));
   const chapters=validChapters(memory,chat);
   const nested=new Set(chapters.filter(c=>c.level>1).flatMap(c=>c.children||[]));
   const covered=new Set(chapters.flatMap(c=>c.children||[]));
@@ -839,20 +905,21 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   add('【剧情摘要】',visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary})));
   const roots=chapters.filter(c=>!nested.has(c.id)).slice(-12);
   add('【分层剧情记忆】',roots.map(x=>({text:'[L'+x.level+'] '+x.summary,identity:x.summary})));
-  if(settings.vector?.enabled)add('【相关旧记忆】',vectorHits.map(x=>note(x.text)));
+  if(settings.vector?.enabled)add('【相关旧记忆】',recallLines(vectorHits));
   // This is a historical archive, not a turn in the live conversation.
-  const archiveHeader='【历史剧情记忆｜非新发生的对话；若与后续实际剧情冲突，以较新的聊天记录为准】\n';
+  const archiveHeader='【历史剧情记忆｜非新发生的对话；若与后续实际剧情冲突，以较新的聊天记录为准】\n'+
+    (location.unprocessed>=0?'「状态待核对」只代表记录时的状态，不能视为当前待办、地点或归属；以新原文为准。\n':'');
   const budget=Math.max(400,Math.min(18000,Number(cfg.budget)||16000))*3;
   const capacity=maxChars===null?budget:Math.max(0,Math.min(budget,Math.floor(maxChars)));
   let remaining=capacity-archiveHeader.length;
-  const result=[],seen=new Set(),breakdown=[];
+  const result=[],seen=new Set(),sentEntities=new Set(),breakdown=[];
   // Select entire entries by priority, newest updates first within entity groups;
   // never slice JSON or prose in the middle. Keep chosen sections ordered.
   // Story continuity must not be displaced by a large entity catalog or retrieval dump.
   // Keep the existing per-section newest-first and full-entry budget semantics.
   const priority=new Map([
     ['【剧情摘要】',0],['【分层剧情记忆】',1],['【人工补充记忆】',2],
-    ['【计划与伏笔】',3],['【人物】',4],['【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',5],
+    ['【计划与伏笔】',3],['【本轮提及的档案】',3.5],['【人物】',4],['【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',5],
     ['【相关历史】',6],['【物品】',7],['【场景】',8],['【相关旧记忆】',9]
   ]);
   const ordered=sections.sort((a,b)=>(priority.get(a.title)??99)-(priority.get(b.title)??99));
@@ -900,9 +967,9 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     for(const item of entries.slice().reverse()){
       const text=item.text.trim(),identity=item.identity||text;
       if(!text){skippedEmpty++;recordSkipped('空内容','');continue;}
-      if(seen.has(identity)){skippedDuplicate++;recordSkipped('重复',text);continue;}
+      if(seen.has(identity)||(item.entityKey&&sentEntities.has(item.entityKey))){skippedDuplicate++;recordSkipped('重复',text);continue;}
       if(text.length+1>available){skippedBudget++;recordSkipped('容量不足',text);continue;}
-      chosen.push(text);seen.add(identity);available-=text.length+1;
+      chosen.push(text);seen.add(identity);if(item.entityKey)sentEntities.add(item.entityKey);available-=text.length+1;
     }
     const omitted=skippedBudget+skippedDuplicate+skippedEmpty;
     const details={title,selected:chosen.length,omitted,skippedBudget,skippedDuplicate,skippedEmpty,skippedSamples};
@@ -911,6 +978,31 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     result.push(section);
     remaining-=section.length+(result.length>1?2:0);
     breakdown.push({...details,chars:Array.from(section).length});
+  }
+  const coldTitle='【其余档案名录（只有名称，不代表当前状态）】';
+  const coldOverhead=coldTitle.length+1+(result.length?2:0);
+  let coldRoom=Math.max(0,Math.min(remaining,Math.floor(capacity*.12),1000)-coldOverhead);
+  const cold=[],eligible=new Set();
+  for(const {kind,label,entries} of groups){
+    const names=new Set(),row=[];
+    for(const entry of entries.slice().reverse()){
+      const key=entry.entity_id&&'entity:'+kind+':'+entry.entity_id;
+      if(!key||entry.manual||sentEntities.has(key))continue;
+      const name=String(entry.name||'').trim();
+      if(!name||names.has(entityNameKey(name)))continue;
+      names.add(entityNameKey(name));eligible.add(key);
+      const token=JSON.stringify(name);
+      const cost=token.length+(row.length?1:label.length+2);
+      if(row.length>=12||cost>coldRoom)continue;
+      coldRoom-=cost;row.push(token);
+    }
+    if(row.length)cold.push({text:label+'：'+row.join('、'),count:row.length});
+  }
+  if(cold.length)result.push(coldTitle+'\n'+cold.map(x=>x.text).join('\n'));
+  if(diagnostics&&eligible.size){
+    const selected=cold.reduce((n,x)=>n+x.count,0),omitted=eligible.size-selected;
+    breakdown.push({title:coldTitle,cold:true,selected,omitted,skippedBudget:omitted,skippedEmpty:0,
+      skippedDuplicate:0,chars:cold.length?Array.from(result.at(-1)).length:0,skippedSamples:[]});
   }
   const content=result.join('\n\n');
   const text=content?archiveHeader+content:'';
@@ -1032,7 +1124,7 @@ export function commitCompression(memory,chat,plan,summary){
 }
 
 /** Automatic summaries wait until an AI reply is outside the newest N AI replies. */
-export function automaticFloorIndices(memory,chat,delay=3){
+export function automaticFloorIndices(memory,chat,delay=DEFAULT_SUMMARY_DELAY){
   const cutoff=recentAiStart(chat,Math.max(0,Math.min(100,Math.trunc(Number(delay)||0))));
   const now=Date.now();
   return pendingFloors(memory,chat).filter(index=>{
