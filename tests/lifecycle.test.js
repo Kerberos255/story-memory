@@ -106,12 +106,13 @@ test('manual refresh while unsafe requires explicit confirmation; missing genera
   }finally{u.reset();}
 });
 
-test('manifest registers both official lifecycle hooks while auto-update remains opt-in',()=>{
+test('manifest registers install, update, disable and delete hooks while auto-update remains opt-in',()=>{
   const manifest=JSON.parse(readFileSync(new URL('../manifest.json',import.meta.url),'utf8'));
   const entry=readFileSync(new URL('../index.js',import.meta.url),'utf8');
-  assert.deepEqual(manifest.hooks,{install:'storyMemoryOnInstall',update:'storyMemoryOnUpdate'});
+  assert.deepEqual(manifest.hooks,{install:'storyMemoryOnInstall',update:'storyMemoryOnUpdate',
+    disable:'storyMemoryOnDisable',delete:'storyMemoryOnDelete'});
   assert.equal(manifest.auto_update,false);
-  for(const key of Object.values(manifest.hooks))assert.match(entry,new RegExp('export function '+key+'\\('));
+  for(const key of Object.values(manifest.hooks))assert.match(entry,new RegExp('export (?:async )?(?:function|const) '+key+'\\b'));
 });
 
 test('manager popup and its focused search input do not block, but other dialogs and drafts do',()=>{

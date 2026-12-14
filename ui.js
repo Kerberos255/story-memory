@@ -550,7 +550,7 @@ export function mountUI(api){
       alert.append(reason,retry);body.append(alert);
     }
     const hidden=(ctx?.chat||[]).filter(msg=>msg?.is_system&&msg.extra?.story_memory_hidden).length;
-    if(hidden&&!cfg.summary?.autoHide){
+    if(hidden&&(!cfg.summary?.autoHide||!cfg.enabled)){
       const bar=el('div','sm-hidden-restore');
       const explanation=el('p','sm-help','有 '+hidden+' 条原文曾被自动隐藏。恢复只改变聊天中的隐藏标记，不删除摘要。');
       const restore=button('恢复已隐藏正文',async()=>{
@@ -1090,7 +1090,7 @@ export function mountUI(api){
     let cfg=settingsDraft||api.settings();
     title('设置','管理摘要渠道、记忆整理和召回方式');
     const box=el('section','sm-settings'),main=el('div','sm-setting-global');
-    const enabled=switchRow('启用剧情记忆',cfg.enabled,'控制剧情整理、记忆检索和发送');
+    const enabled=switchRow('启用剧情记忆',cfg.enabled,'关闭后停止整理与发送，并尝试恢复当前聊天的隐藏正文');
     main.append(enabled.wrapper);box.append(main);
 
     const modeWrap=el('div','sm-field'),modeLabel=el('label','sm-field-label','摘要使用的 API');

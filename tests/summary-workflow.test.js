@@ -212,3 +212,56 @@ test('checkpoint keeps completed parts after a later floor but invalidates when 
   await summarizeFloor(1,ctx,leaf(0,'改过的早期线索',later),settings,null,{resume:checkpoint});
   assert.equal(sourceCalls[0],1,'updated prior prompt must not reuse stale parts');
 });
+
+test('all chapter levels shrink only explicit provider capacity failures and merge in order',async()=>{
+  const settings=defaultSettings(),calls=[];
+  const entries=[{time:'第1天',summary:'最早出发。'+('经过长廊。'.repeat(1000))+'最后交还。'}];
+  const ctx={generateRaw:async({prompt})=>{
+    const input=prompt[1].content;calls.push(input);
+    if(input.length>3100)throw {error:{code:'context_length_exceeded'}};
+    if(input.includes('最早出发'))return '开头状态';
+    if(input.includes('最后交还'))return '旧约已取消';
+    if(input.includes('开头状态')&&input.includes('旧约已取消')){
+      assert.ok(input.indexOf('开头状态')<input.indexOf('旧约已取消'));
+      return '从出发到旧约取消';
+    }
+    return '沿途事件';
+  }};
+  for(const level of ['chapter','resummary2','overview']){
+    calls.length=0;
+    assert.equal(await summarizeChapter(entries,settings,level,ctx),'从出发到旧约取消');
+    assert.ok(calls.length>3&&calls.length<20);
+    assert.equal(calls.slice(1).filter(x=>x.length<=3100&&x.includes('第1天')).length,1);
+  }
+});
+
+test('chapter shrink stays bounded and never repeats an unrelated provider rejection',async()=>{
+  let tries=0;
+  const cfg=defaultSettings(),rows=[{summary:'保持所有原文片段。'.repeat(960)}];
+  const ctx={generateRaw:async()=>{tries++;throw {status:413};}};
+  await assert.rejects(()=>summarizeChapter(rows,cfg,'chapter',ctx),e=>e.code==='chapter_capacity_limit');
+  assert.ok(tries>1&&tries<=25);
+  tries=0;ctx.generateRaw=async()=>{tries++;throw {status:401};};
+  await assert.rejects(()=>summarizeChapter(rows,cfg,'chapter',ctx),e=>e.code==='upstream_http_401');
+  assert.equal(tries,1);
+});
+
+test('an explicit custom 400 capacity code shrinks batches, but a generic 400 never does',async()=>{
+  const prev=globalThis.fetch,cfg=defaultSettings();
+  cfg.api={...cfg.api,mode:'custom',url:'https://provider.invalid/v1',model:'fixture',key:'synthetic'};
+  const ctx={getRequestHeaders:()=>({})},rows=[{summary:'最初。'+('经过很长的走廊。'.repeat(620))+'最后。'}];
+  let calls=0,unknown=false;
+  globalThis.fetch=async(_url,{body})=>{
+    calls++;
+    const input=JSON.parse(body).messages[1].content;
+    if(input.length>4000)return {ok:false,status:400,json:async()=>({error:{code:unknown?'invalid_request_error':'context_window_exceeded'}})};
+    return {ok:true,json:async()=>({choices:[{message:{content:input.includes('片段')?'整合后的成品':'片段结果'}}]})};
+  };
+  try{
+    assert.equal(await summarizeChapter(rows,cfg,'chapter',ctx),'整合后的成品');
+    assert.ok(calls>3);
+    calls=0;unknown=true;
+    await assert.rejects(()=>summarizeChapter(rows,cfg,'chapter',ctx),e=>e.code==='upstream_http_400');
+    assert.equal(calls,1);
+  }finally{globalThis.fetch=prev;}
+});

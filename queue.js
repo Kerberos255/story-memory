@@ -7,8 +7,8 @@ const BACKOFF_MS=[30000,120000,300000];
 const isTransient=err=>err instanceof ApiFault&&
   (err.code==='network_error'||err.code==='timeout'||[429,500,502,503,504].includes(err.status));
 export class SummaryQueue{
-  constructor(getContext,getSettings,onChange){
-    this.getContext=getContext;this.getSettings=getSettings;this.onChange=onChange;
+  constructor(getContext,getSettings,onChange,{verifyRestore}={}){
+    this.getContext=getContext;this.getSettings=getSettings;this.onChange=onChange;this.verifyRestore=verifyRestore;
     this.jobs=[];this.busy=false;this.abort=null;this.chatKey='';
     this.activeJob=null;this.retryTimer=null;this.chapterRetryBusy=false;
   }
@@ -87,19 +87,25 @@ export class SummaryQueue{
     },Math.min(2147483647,Math.max(50,due-Date.now())));
     this.retryTimer.unref?.(); // Do not keep Node test runners alive.
   }
-  async restoreStale(key=this.currentKey(),restoreAll=false){
+  async restoreStale(key=this.currentKey(),restoreAll=false,scope=null){
     if(this.restoring)return this.restoring;
     const task=async()=>{
       const ctx=this.getContext();
-      if(!ctx||key!==this.currentKey()||typeof ctx.saveChat!=='function')return 0;
+      const same=()=>{const live=this.getContext();return key===chatScopeKey(live)&&
+        (!scope||(live?.chatMetadata===scope.metadata&&live?.chat===scope.chat));};
+      if(!ctx||!same())return 0;
       const indices=restoreAll?(ctx.chat||[]).flatMap((msg,i)=>
         msg?.is_system&&msg.extra?.story_memory_hidden?[i]:[]):
         staleHiddenIndices(peekMemory(ctx),ctx.chat||[]);
       if(!indices.length)return 0;
+      if(typeof ctx.saveChat!=='function'){
+        if(restoreAll&&this.verifyRestore)throw Error('当前酒馆无法确认保存，请保留插件后重试恢复');
+        return 0;
+      }
       const changed=[];
       try{
         for(const index of indices){
-          if(key!==this.currentKey())throw Error('聊天已切换');
+          if(!same())throw Error('聊天已切换');
           const message=ctx.chat[index];
           if(!message?.is_system||!message.extra?.story_memory_hidden)continue;
           const beforeExtra=message.extra;
@@ -108,10 +114,14 @@ export class SummaryQueue{
           const element=typeof document==='undefined'?null:document.querySelector(`.mes[mesid="${index}"]`);
           const oldAttr=element?.getAttribute('is_system');
           if(element)element.setAttribute('is_system','false');
-          changed.push({message,beforeExtra,element,oldAttr});
+          changed.push({index,message,beforeExtra,element,oldAttr});
         }
         if(!changed.length)return 0;
-        await ctx.saveChat();this.onChange?.();
+        if(!same())throw Error('聊天已切换');
+        await ctx.saveChat();
+        if(restoreAll&&this.verifyRestore&&(!same()||!await this.verifyRestore(ctx,changed)||!same()))
+          throw Error('恢复后的正文未能回读确认');
+        this.onChange?.();
         return changed.length;
       }catch{
         for(const item of changed){
@@ -123,6 +133,8 @@ export class SummaryQueue{
           }
         }
         this.onChange?.();
+        if(restoreAll&&this.verifyRestore)
+          throw Error('没有确认当前聊天的原文恢复已保存，请保留插件或重新启用后重试');
         return 0;
       }
     };
@@ -130,12 +142,23 @@ export class SummaryQueue{
     try{return await this.restoring;}finally{this.restoring=null;}
   }
   /** Explicitly restore all previously hidden messages; summaries remain intact. */
-  async restoreAllHidden(){
-    if(this.getSettings().summary?.autoHide)
+  async restoreAllHidden({stopping=false}={}){
+    if(!stopping&&this.getSettings().enabled&&this.getSettings().summary?.autoHide)
       throw Error('请先在设置中关闭「摘要完成后自动隐藏」');
-    if(this.restoring)await this.restoring;
+    const ctx=this.getContext(),key=chatScopeKey(ctx);
+    if(!key)return 0;
+    const scope={metadata:ctx.chatMetadata,chat:ctx.chat};
+    const hadHidden=scope.chat?.some(row=>row?.is_system&&row.extra?.story_memory_hidden);
     if(this.hiding)await this.hiding;
-    return this.restoreStale(this.currentKey(),true);
+    // Never restore the destination chat if the user switched while we waited.
+    while(this.restoring)await this.restoring;
+    const live=this.getContext();
+    if(key!==chatScopeKey(live)||scope.metadata!==live?.chatMetadata||scope.chat!==live?.chat){
+      if(stopping&&hadHidden)
+        throw Error('已切换聊天，原聊天的隐藏正文需要手动恢复');
+      return 0;
+    }
+    return this.restoreStale(key,true,scope);
   }
   async hideCompleted(key=this.currentKey()){
     if(this.hiding)return this.hiding;

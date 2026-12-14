@@ -292,3 +292,17 @@ test('refresh model discovery aborts on its own 15 second limit and on caller ca
     await cancelled;
   }finally{globalThis.fetch=realFetch;}
 });
+
+test('the stock ST proxy 200 reason phrase confirms 413, without guessing generic errors',async()=>{
+  const before=globalThis.fetch;
+  const cfg={...defaultSettings().api,mode:'custom',url:'https://provider.invalid/v1',model:'fixture',key:'synthetic'};
+  const ctx={getRequestHeaders:()=>({})},messages=[{role:'user',content:'合成输入'}];
+  try{
+    for(const reason of ['Payload Too Large','Request Entity Too Large','Content Too Large']){
+      globalThis.fetch=async()=>({ok:true,json:async()=>({error:{message:reason},quota_error:false})});
+      await assert.rejects(()=>requestChat(cfg,messages,ctx),e=>e.code==='request_too_large'&&e.status===413);
+    }
+    globalThis.fetch=async()=>({ok:true,json:async()=>({error:{message:'Bad Request'}})});
+    await assert.rejects(()=>requestChat(cfg,messages,ctx),e=>e.code==='upstream_rejected');
+  }finally{globalThis.fetch=before;}
+});

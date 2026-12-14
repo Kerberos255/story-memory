@@ -4,6 +4,8 @@ import {ApiFault,requestChat,buildSummaryMessages,buildChapterMessages,
 import {floorUserMessages,normalizeDelta,hashText,SUMMARY_TIMEOUT_DEFAULT} from './core.js';
 
 const SOURCE_CHUNK=14000,MERGE_INPUT=13000,MAX_PARTS=64;
+const isCapacityFault=err=>err instanceof ApiFault&&
+  ['request_too_large','context_length_exceeded'].includes(err.code);
 
 export function floorSource(chat,index){
   const users=floorUserMessages(chat,index).map(row=>String(row.mes||'')).join('\n\n');
@@ -153,7 +155,7 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
       await checkpoint();
     }catch(err){
       // Only retry when the upstream clearly reports a context/payload-length issue.
-      const sizeError=err instanceof ApiFault&&['request_too_large','context_length_exceeded'].includes(err.code);
+      const sizeError=isCapacityFault(err);
       if(sizeError&&chunks[i].length>2000&&chunks.length<MAX_PARTS){
         const smaller=splitSource(chunks[i],Math.floor(chunks[i].length/2));
         if(smaller.length>1&&chunks.length-1+smaller.length<=MAX_PARTS){
@@ -174,33 +176,59 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
     sourceParts:results.map(result=>result.summary)};
 }
 
-/** Multi-pass chapters avoid a fixed input-length failure. No partial chapter is saved. */
+const CHAPTER_EXTRA_REQUESTS=24,CHAPTER_SPLIT_DEPTH=6;
+const chapterSize=rows=>rows.reduce((total,row)=>total+row.summary.length+60+(row.time?.length||0),0);
+
+function bisectChapter(rows){
+  if(rows.length===1){
+    const [row]=rows;
+    if(row.summary.length<2000)return [];
+    return splitSource(row.summary,Math.ceil(row.summary.length/2)).map((summary,i)=>
+      [{...row,summary,time:i===0?row.time:undefined}]);
+  }
+  let split=1,weight=0;
+  const target=chapterSize(rows)/2;
+  for(let i=0;i<rows.length-1;i++){
+    weight+=chapterSize([rows[i]]);split=i+1;
+    if(weight>=target)break;
+  }
+  return [rows.slice(0,split),rows.slice(split)];
+}
+
+/** Multi-pass chapters preserve order. Only a verified capacity refusal allows a smaller retry. */
 export async function summarizeChapter(rows,settings,kind,ctx,signal){
   let stage=rows.map(row=>({...row,summary:String(row.summary||'')}));
-  for(let depth=0;depth<8;depth++){
+  let extra=0;
+  async function summarizeBatch(batch,depth=0){
     if(signal?.aborted)throw new ApiFault('请求已取消',0,'cancelled');
-    const total=stage.reduce((n,r)=>n+String(r.summary||'').length+60,0);
+    if(depth>0&&++extra>CHAPTER_EXTRA_REQUESTS)
+      throw new ApiFault('已缩小批次仍无法完成分层压缩，请增加摘要模型的上下文容量',422,'chapter_capacity_limit');
+    try{
+      const answer=await requestChat(settings.api,buildChapterMessages(batch,settings,kind),ctx,signal);
+      return [{summary:answer.trim()}];
+    }catch(err){
+      if(!isCapacityFault(err)||signal?.aborted)throw err;
+      const smaller=depth<CHAPTER_SPLIT_DEPTH?bisectChapter(batch):[];
+      if(smaller.length<2)
+        throw new ApiFault('分层压缩的最小批次仍超出模型容量，请检查上下文或输出上限',422,'chapter_capacity_limit');
+      const output=[];
+      for(const piece of smaller)output.push(...await summarizeBatch(piece,depth+1));
+      return output;
+    }
+  }
+  for(let depth=0;depth<8;depth++){
+    const total=chapterSize(stage);
+    let next=[];
     if(total<=20000){
-      const answer=String(await requestChat(settings.api,buildChapterMessages(stage,settings,kind),ctx,signal)).trim();
-      if(answer.length<=12000)return answer;
-      // A large model response is another source to compress, never a value to truncate.
-      if(depth>0&&stage.length===1&&answer.length>=String(stage[0].summary||'').length)
-        throw new ApiFault('分层总结没有缩短内容，请调整模型输出',422,'chapter_no_progress');
-      stage=[{summary:answer}];
-      continue;
+      next=await summarizeBatch(stage);
+      if(next.length===1&&next[0].summary.length<=12000)return next[0].summary;
+    }else{
+      const parts=stage.flatMap(row=>splitSource((row.time?'('+row.time+') ':'')+row.summary,9000));
+      for(const group of packSections(parts,12000))
+        next.push(...await summarizeBatch(group.map(summary=>({summary}))));
     }
-    const groups=packSections(stage.map(row=>(row.time?'('+row.time+') ':'')+String(row.summary||'')),12000),next=[];
-    for(const entries of groups){
-      // Oversized individual old summaries can be split without discarding characters.
-      const pieces=entries.flatMap(value=>splitSource(value,9000));
-      for(const group of packSections(pieces,12000)){
-        const batch=group.map(summary=>({summary}));
-        const result=await requestChat(settings.api,buildChapterMessages(batch,settings,kind),ctx,signal);
-        next.push({summary:String(result||'')});
-      }
-    }
-    if(next.length>=stage.length && next.reduce((n,r)=>n+r.summary.length,0)>=stage.reduce((n,r)=>n+r.summary.length,0))
-      throw new ApiFault('章节总结没有缩短内容，请检查摘要模型',422,'chapter_no_progress');
+    if(depth>0&&next.length>=stage.length&&chapterSize(next)>=total)
+      throw new ApiFault('分层总结没有缩短内容，请调整模型输出',422,'chapter_no_progress');
     stage=next;
   }
   throw new ApiFault('章节内容仍然过长，请检查模型输出',422,'chapter_merge_depth');

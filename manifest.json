@@ -8,6 +8,6 @@
   "author": "Kerberos255",
   "version": "0.4.0",
   "auto_update": false,
-  "hooks": {"install": "storyMemoryOnInstall", "update": "storyMemoryOnUpdate"},
+  "hooks": {"install": "storyMemoryOnInstall", "update": "storyMemoryOnUpdate", "disable": "storyMemoryOnDisable", "delete": "storyMemoryOnDelete"},
   "minimum_client_version": "1.13.2"
 }

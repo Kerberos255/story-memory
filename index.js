@@ -9,7 +9,7 @@ import {VectorIndexScheduler} from './vector-index-scheduler.js';
 import {recallHistory,sourcePreview} from './retrieval-local.js';
 import {mountUI} from './ui.js';
 import {SummaryFailureNotifier,actionableSummaryFailures} from './notifications.js';
-import {refreshAfterInstallOrUpdate} from './lifecycle.js';
+import {refreshAfterInstallOrUpdate,verifyRestoredChat} from './lifecycle.js';
 import {ensureStoryMemoryEntry} from './toolbar.js';
 // Pure private ST extension. No external scripts, analytics or dependencies.
 let ui,queue,vectorIndexer,failureNotifier,lastChat='',settings;
@@ -18,7 +18,7 @@ let lastInjection={chatKey:'',text:'',at:0};
 let installedInjectionScope=null;
 let lastGenerationInjection=null;
 let knownChatMessages=[];
-let injectionRevision=0;
+let injectionRevision=0,hostStopping=false;
 let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
@@ -40,8 +40,17 @@ function getSettings(){
   delete settings.injection.vector;
   return settings;
 }
+function warnRestore(error){
+  globalThis.toastr?.warning?.(error?.message||'请重新启用插件后恢复已隐藏正文','剧情记忆 · 正文恢复');
+}
+function restoreForStop(){
+  const worker=queue||new SummaryQueue(getContext,()=>({enabled:false}),null,{verifyRestore:verifyRestoredChat});
+  worker.cancel(false);
+  return worker.restoreAllHidden({stopping:true}).catch(warnRestore);
+}
 function saveSettings(next){
   const ctx=getContext();if(!ctx?.extensionSettings)throw Error('SillyTavern 设置未就绪');
+  const stopping=getSettings().enabled&&next.enabled===false;
   settings=structuredClone(next);
   delete settings.injection.retrieval;
   delete settings.injection.vector;
@@ -53,7 +62,8 @@ function saveSettings(next){
     vectorIndexer.schedule();
   }
   inject();
-  queue?.resume();
+  if(stopping)void restoreForStop();
+  else queue?.resume();
 }
 function inject(preserveCurrent=false){
   const ctx=getContext();
@@ -62,7 +72,7 @@ function inject(preserveCurrent=false){
   const scope=ctx.chatMetadata;
   // Only a queue refresh in the same chat can retain previously checked content.
   // Settings, message edits and chat switches immediately invalidate old injection.
-  const preserve=preserveCurrent&&cfg.enabled&&chatKey&&scope&&
+  const preserve=preserveCurrent&&!hostStopping&&cfg.enabled&&chatKey&&scope&&
     chatKey===lastInjection.chatKey&&scope===installedInjectionScope;
   const revision=++injectionRevision;
   // IN_CHAT=1, depth=10000 inserts at the start of trimmed chat history.
@@ -71,7 +81,7 @@ function inject(preserveCurrent=false){
     lastInjection={chatKey,text:'',at:Date.now()};
     installedInjectionScope=scope;
   }
-  if(!cfg.enabled)return;
+  if(hostStopping||!cfg.enabled)return;
   void injectionTextWithinBudget(peekMemory(ctx),ctx.chat,cfg,[],[],
     text=>countTokens(ctx,text),null,ctx.name1).then(text=>{
     const live=getContext();
@@ -94,7 +104,7 @@ async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent){
   return true;
 }
 function scheduleVectorWhenChanged(force=false){
-  const ctx=getContext(),chatKey=chatScopeKey(ctx);if(!chatKey||!vectorIndexer)return;
+  const ctx=getContext(),chatKey=chatScopeKey(ctx);if(hostStopping||!chatKey||!vectorIndexer)return;
   const memory=peekMemory(ctx);
   const key=JSON.stringify([chatKey,memory.revision]);
   if(force||key!==lastIndexedRevisionKey){
@@ -220,16 +230,16 @@ async function onGeneration(key,scope){
     const live=getContext();
     return key&&chatScopeKey(live)===key&&live?.chatMetadata===scope;
   };
-  if(!getSettings().enabled||!current()||!getContext()?.chat?.length)return;
+  if(hostStopping||!getSettings().enabled||!current()||!getContext()?.chat?.length)return;
   await queue.restoreStale(key);
-  if(!getSettings().enabled||!current())return;
+  if(hostStopping||!getSettings().enabled||!current())return;
   await queue.hideCompleted(key);
   // Limit automatic catch-up work and never let a delayed task switch chat.
   if(current()&&getSettings().autoSummary)queue.enqueueAutomatic(5);
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  if(skipsRecall(type))return;
+  if(hostStopping||skipsRecall(type))return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
   const key=chatScopeKey(ctx),scope=ctx.chatMetadata,memory=peekMemory(ctx);
@@ -279,6 +289,15 @@ export function storyMemoryOnInstall(){
 export function storyMemoryOnUpdate(){
   return refreshAfterInstallOrUpdate('更新',{getExtensionBlockReason:refreshBlockReason});
 }
+export async function storyMemoryOnDisable(){
+  if(!hostStopping){
+    hostStopping=true;
+    vectorIndexer?.cancel();
+    inject();
+  }
+  await restoreForStop();
+}
+export const storyMemoryOnDelete=storyMemoryOnDisable;
 // SillyTavern calls this by manifest name during user generation.
 globalThis.storyMemoryGenerationInterceptor=generateInterceptor;
 function notifyFailures(){
@@ -304,12 +323,14 @@ function ensureButton(){
   mountedEntry=entry;mountedHolder=holder;
 }
 function init(){
+  if(hostStopping)return true;
   const ctx=getContext();
   if(!ctx?.eventSource||!ctx?.chatMetadata||!ctx?.extensionSettings)return false;
   getSettings();
   vectorIndexer=new VectorIndexScheduler(getContext,getSettings,undefined,
     {onStatus:()=>ui?.updateVectorStatus?.()});
-  queue=new SummaryQueue(getContext,getSettings,afterQueueChanged);
+  queue=new SummaryQueue(getContext,()=>hostStopping?{enabled:false}:getSettings(),afterQueueChanged,
+    {verifyRestore:verifyRestoredChat});
   ui=mountUI({context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
     addManual:add,editManual:edit,removeManual:remove,
     correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,
@@ -326,6 +347,7 @@ function init(){
   lastChat=chatScopeKey(ctx);
   rememberChatMessages();
   const onChatChanged=()=>{
+    if(hostStopping)return;
     const live=getContext(),now=chatScopeKey(live);
     if(now!==lastChat){
       lastChat=now;lastGenerationInjection=null;

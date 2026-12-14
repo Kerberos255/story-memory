@@ -239,3 +239,40 @@ test('manual chapter retry exposes busy state until compression finishes',async(
   assert.equal(q.chapterRetryBusy,false);
   q.cancel();
 });
+
+test('stop restores only plugin-owned markers, preserving metadata and unrelated system messages',async()=>{
+  const {ctx,cfg}=setup(1);
+  const msg=ctx.chat[1];msg.is_system=true;msg.extra={story_memory_hidden:true,unrelated:'keep'};
+  const other={is_system:true,mes:'酒馆系统提示',extra:{other:true}};ctx.chat.push(other);
+  cfg.summary.autoHide=true;
+  let saved;
+  ctx.saveChat=async()=>{saved=structuredClone(ctx.chat);};
+  const verify=async(live,restored)=>live===ctx&&restored.every(({index})=>!saved[index].is_system);
+  const q=new SummaryQueue(()=>ctx,()=>cfg,()=>{},{verifyRestore:verify});
+  try{
+    assert.equal(await q.restoreAllHidden({stopping:true}),1);
+    assert.equal(msg.is_system,false);
+    assert.deepEqual(msg.extra,{unrelated:'keep'});
+    assert.equal(other.is_system,true);
+    assert.deepEqual(other.extra,{other:true});
+  }finally{q.cancel(false);}
+});
+
+test('deactivation reports a swallowed host save failure and does not restore a newly opened chat',async()=>{
+  const {ctx,cfg}=setup(1);
+  const msg=ctx.chat[1];msg.is_system=true;msg.extra={story_memory_hidden:true};
+  ctx.saveChat=async()=>{};
+  let live=ctx;
+  const q=new SummaryQueue(()=>live,()=>cfg,()=>{},{verifyRestore:async()=>false});
+  try{
+    await assert.rejects(()=>q.restoreAllHidden({stopping:true}),/没有确认/);
+    assert.equal(msg.is_system,true);
+    let done;q.hiding=new Promise(resolve=>{done=resolve;});
+    const inFlight=q.restoreAllHidden({stopping:true});
+    live={...ctx,chat:structuredClone(ctx.chat),chatMetadata:{},getCurrentChatId:()=> 'different-chat'};
+    live.saveChat=()=>assert.fail('must not save the destination chat');
+    done();
+    await assert.rejects(inFlight,/已切换聊天/);
+    assert.equal(live.chat[1].is_system,true);
+  }finally{q.cancel(false);}
+});

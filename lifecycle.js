@@ -92,3 +92,28 @@ export async function refreshAfterInstallOrUpdate(reason,{doc=globalThis.documen
   },delay);
   return true;
 }
+
+
+// Some host versions catch save failures instead of rejecting the promise.
+// Check the same chat that was just saved; never open or scan other chats.
+export async function verifyRestoredChat(ctx,restored){
+  const chatId=ctx?.getCurrentChatId?.(),group=ctx?.groupId!=null&&ctx.groupId!=='';
+  const character=ctx?.characters?.[ctx.characterId];
+  if(!chatId||!ctx?.getRequestHeaders||(!group&&!character?.avatar))return false;
+  const response=await fetch(group?'/api/chats/group/get':'/api/chats/get',{
+    method:'POST',cache:'no-cache',headers:ctx.getRequestHeaders(),
+    body:JSON.stringify(group?{id:chatId}:{ch_name:character.name,file_name:chatId,avatar_url:character.avatar}),
+    signal:AbortSignal.timeout(2800)
+  });
+  if(!response.ok)return false;
+  const data=await response.json();
+  if(!Array.isArray(data))return false;
+  const offset=group?0:1;
+  if(data.length!==ctx.chat.length+offset)return false;
+  return restored.every(({index,message})=>{
+    const saved=data[index+offset];
+    return saved&&saved.is_system===false&&!saved.extra?.story_memory_hidden&&
+      saved.mes===message.mes&&Boolean(saved.is_user)===Boolean(message.is_user)&&
+      (saved.swipe_id??0)===(message.swipe_id??0);
+  });
+}
