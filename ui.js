@@ -901,7 +901,8 @@ export function mountUI(api){
     const rules=Object.entries(mem.entityAliases?.[kind]||{});
     const join=(...values)=>[...new Set(values.filter(Boolean))].join(' · ');
     const extract=x=>{
-      const label=x.lockConflicts?.length?'⚠ 锁定冲突':x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 项':'';
+      const label=x.lockConflicts?.length?'⚠ 锁定冲突':x.unverifiedFields?.length?'无据变更未采纳':
+        x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 项':'';
       const knownScene=x===sceneMatch,showLocation=kind!=='scenes'||entityNameKey(x.location)!==entityNameKey(x.name);
       const stale=location.unprocessed>(x.sourceIndex??-1);
       return {
@@ -917,7 +918,7 @@ export function mountUI(api){
             kind==='characters'&&x.presence==='absent'?[{label:stale?'记录不在场':'不在场'}]:[]),
           ...(kind==='characters'&&x.knowledge?.length?[{label:'知情 '+x.knowledge.length}]:[]),
           ...(knownScene?[{label:location.confirmed?'当前所在':'最近已知地点',tone:location.confirmed?'present':''}]:[]),
-          ...(label?[{label,tone:x.lockConflicts?.length?'conflict':''}]:[])
+          ...(label?[{label,tone:x.lockConflicts?.length||x.unverifiedFields?.length?'conflict':''}]:[])
         ],
         ...(knownScene?{meta:location.confirmed?'地点来自最新已核对摘要':'新剧情还未确认位置，不代表角色仍在这里'}:{}),
         knowledge:kind==='characters'?x.knowledge||[]:[],

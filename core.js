@@ -586,9 +586,12 @@ export function deriveState(memory,chat) {
     const entry=memory.leaves[i];
     if(!entry || !leafValid(memory,chat,i))continue;
     timeline.push(entry);
+    let floorText;
+    const evidenceFor=quote=>!quote?'missing':(floorText??=[String(chat?.[i]?.mes||''),
+      ...floorUserMessages(chat,i).map(m=>String(m.mes||''))].join('\n')).includes(quote)?'verified':'mismatch';
     for(const [kind,rows] of Object.entries(entry.delta||{})){
       const map=sections[kind];if(!map||!Array.isArray(rows))continue;
-      for(const change of rows){
+      for(let change of rows){
         const raw=entityNameKey(change.name);if(!raw)continue;
         const canonical=canonicalEntity(memory,kind,change.name);
         // Model-supplied IDs only resolve already established entities in this
@@ -601,8 +604,14 @@ export function deriveState(memory,chat) {
           continue;
         }
         const key=linked||(map.has(canonical.key)?canonical.key:null)||knownAliases[kind].get(raw)||canonical.key;
+        const old=map.get(key);
+        const evidenceStatus=evidenceFor(change.evidence);
+        const verifiedField=field=>old?.fieldVersions?.[field]?.at(-1)?.evidenceStatus==='verified';
         if(change.op==='remove'){
-          const old=map.get(key);
+          if(old&&evidenceStatus!=='verified'&&Object.keys(old.fieldVersions||{}).some(verifiedField)){
+            map.set(key,{...old,unverifiedFields:[...new Set([...(old.unverifiedFields||[]),'remove'])]});
+            continue;
+          }
           if(old){
             byId[kind].delete(old.entity_id);
             const history=[...(old.history||[]),{floor:i,op:'remove',evidence:change.evidence||'',fields:[]}];
@@ -614,7 +623,6 @@ export function deriveState(memory,chat) {
           map.delete(key);
           continue;
         }
-        const old=map.get(key);
         const confirmedMerge=Boolean(old&&canonical.merged&&canonical.targetId===old.entity_id);
         const firstTargetAppearance=Boolean(old&&raw===key&&pendingMergeTargets.has(kind+':'+key));
         if(old&&change.op==='add'&&!linked&&!confirmedMerge&&!firstTargetAppearance){
@@ -630,6 +638,23 @@ export function deriveState(memory,chat) {
         const aliases=[...(old?.aliases||[])];
         if(raw!==entityNameKey(display)&&!aliases.some(x=>entityNameKey(x)===raw)&&aliases.length<12)
           aliases.push(change.name);
+        const unverified=new Set(old?.unverifiedFields||[]);
+        const blocked=[];
+        if(old&&evidenceStatus!=='verified'){
+          for(const field of Object.keys(change)){
+            if(verifiedField(field)&&old[field]!==change[field])blocked.push(field);
+          }
+          const attemptedRetire=change.clear_fields||[];
+          for(const field of attemptedRetire)if(verifiedField(field))blocked.push(field);
+          if(blocked.length){
+            change={...change};
+            blocked.forEach(field=>{delete change[field];unverified.add(field);});
+            if(attemptedRetire.length)change.clear_fields=attemptedRetire.filter(field=>!blocked.includes(field));
+          }
+        }else if(evidenceStatus==='verified'){
+          for(const field of [...Object.keys(change),...(change.clear_fields||[])])unverified.delete(field);
+          unverified.delete('remove');
+        }
         const previousKnowledge=Array.isArray(old?.knowledge)?old.knowledge:[];
         const knowledge=new Map(previousKnowledge.map(x=>[entityNameKey(x.fact),x]));
         if(kind==='characters')for(const update of change.knowledge||[]){
@@ -639,11 +664,13 @@ export function deriveState(memory,chat) {
         }
         const retire=change.clear_fields||[];
         const changedFields=Object.keys(change).filter(field=>
-          !['op','name','entity_id','evidence','knowledge','clear_fields'].includes(field)&&old?.[field]!==change[field]);
+          !['op','name','entity_id','evidence','knowledge','clear_fields'].includes(field)&&
+          (old?.[field]!==change[field]||(evidenceStatus==='verified'&&!verifiedField(field))));
         for(const field of retire)if(!changedFields.includes(field))changedFields.push(field);
         if(Array.isArray(change.knowledge)&&change.knowledge.length)changedFields.push('knowledge');
-        const source=[String(chat?.[i]?.mes||''),...floorUserMessages(chat,i).map(m=>String(m.mes||''))].join('\n');
-        const evidenceStatus=!change.evidence?'missing':source.includes(change.evidence)?'verified':'mismatch';
+        if(old&&blocked.length&&!changedFields.length){
+          map.set(key,{...old,unverifiedFields:[...unverified]});continue;
+        }
         const fieldVersions={...(old?.fieldVersions||{})};
         for(const field of changedFields){
           const existing=fieldVersions[field]||[];
@@ -660,6 +687,8 @@ export function deriveState(memory,chat) {
           ...(kind==='characters'?{knowledge:[...knowledge.values()]}:{})};
         for(const field of retire)delete updated[field];
         delete updated.clear_fields;
+        if(unverified.size)updated.unverifiedFields=[...unverified];
+        else delete updated.unverifiedFields;
         map.set(key,updated);
         byId[kind].set(entity_id,key);
         if(raw!==key&&!map.has(raw))knownAliases[kind].set(raw,key);
@@ -739,7 +768,10 @@ export const isClosedPlanStatus=status=>/^(?:已完成|完成|已解决|已结�
 export function storyLocationState(state,memory,chat){
   const latest=state.timeline.at(-1)?.sourceIndex??-1;
   const user=chat.findLastIndex(m=>m?.is_user&&!m.is_system);
-  const unprocessed=Math.max(pendingFloors(memory,chat).at(-1)??-1,user>latest?user:-1);
+  // A skipped AI floor still exists in the story. Scan backwards to the most
+  // recent unresolved reply, including a gap before a newer valid summary.
+  const lastUnresolved=chat.findLastIndex((x,i)=>Boolean(messageFingerprint(x))&&!leafValid(memory,chat,i));
+  const unprocessed=Math.max(lastUnresolved,user>latest?user:-1);
   const leaf=state.timeline.findLast(x=>String(x.location||'').trim());
   return {name:leaf?.location||'',confirmed:Boolean(leaf&&leaf.sourceIndex===latest&&unprocessed<=latest),unprocessed};
 }
@@ -777,45 +809,53 @@ function rankedCurrentEntities(entries,kind,lastKnownLocation,personaName=''){
 
 // Local, deterministic lookup only. Alias resolution must have one owner across
 // all current records (even ones not allowed to be sent).
-function recentEntityMatches(state,chat){
+function normalizedMatchText(raw){
+  return String(raw||'').normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
+}
+export function namedEntityMatcher(state,{minName=3}={}){
   const names=new Map();
   for(const kind of entityKinds){
     for(const entity of state[kind]||[]){
       if(entity.manual||!entity.entity_id)continue;
-      for(const raw of [entity.name,...(entity.aliases||[])]){
-        const name=String(raw||'').normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ');
-        if([...name].length<3||!/[\p{L}]/u.test(name))continue;
+      for(const [i,raw] of [entity.name,...(entity.aliases||[])].entries()){
+        const name=normalizedMatchText(raw);
+        if([...name].length<(i?3:minName)||!/[\p{L}]/u.test(name))continue;
         if(!names.has(name))names.set(name,new Set());
         names.get(name).add(entity.entity_id);
       }
     }
   }
-  const user=chat.findLastIndex(x=>x?.is_user&&!x.is_system);
-  if(user<0||chat.slice(user+1).some(x=>x&&!x.is_user&&!x.is_system))return new Map();
-  const previous=chat.slice(0,user).findLast(x=>x&&!x.is_system&&!x.is_user);
-  const scores=new Map();
-  for(const [raw,score] of [[previous?.mes,1],[chat[user]?.mes,2]]){
-    const query=String(raw||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').slice(score===2?-800:-500);
-    const hits=[];
+  return raw=>{
+    const query=normalizedMatchText(raw),hits=[];
+    const word=x=>/[a-z0-9_]/i.test(x||'');
     for(const [name,ids] of names){
       let pos=query.indexOf(name);
       while(pos>=0){
         const end=pos+name.length;
-        const word=x=>/[a-z0-9_]/i.test(x||'');
         if((!word(name[0])||!word(query[pos-1]))&&(!word(name.at(-1))||!word(query[end])))
           hits.push({pos,end,ids});
         pos=query.indexOf(name,pos+1);
       }
     }
     // A longer matching name blocks shorter overlapping names, including when
-    // the longer one is ambiguous. This avoids promoting "北港塔" from "新北港塔".
+    // the longer one is ambiguous.
     hits.sort((a,b)=>(b.end-b.pos)-(a.end-a.pos)||a.pos-b.pos);
-    const accepted=[];
+    const accepted=[],result=new Set();
     for(const hit of hits){
       if(accepted.some(x=>hit.pos<x.end&&hit.end>x.pos))continue;
       accepted.push(hit);
-      if(hit.ids.size===1)for(const id of hit.ids)scores.set(id,score);
+      if(hit.ids.size===1)for(const id of hit.ids)result.add(id);
     }
+    return result;
+  };
+}
+function recentEntityMatches(state,chat){
+  const user=chat.findLastIndex(x=>x?.is_user&&!x.is_system);
+  if(user<0||chat.slice(user+1).some(x=>x&&!x.is_user&&!x.is_system))return new Map();
+  const previous=chat.slice(0,user).findLast(x=>x&&!x.is_system&&!x.is_user);
+  const match=namedEntityMatcher(state),scores=new Map();
+  for(const [raw,score] of [[previous?.mes,1],[chat[user]?.mes,2]]){
+    for(const id of match(normalizedMatchText(raw).slice(score===2?-800:-500)))scores.set(id,score);
   }
   return scores;
 }
@@ -827,15 +867,15 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const entityLine=(entity,historical=false,kind='')=>{
     if(entity.manual)return note(entity.name);
     // Keep each JSON record intact. Internal source/identity IDs are not RP facts.
-    const {entity_id,aliases,sourceIndex,op,evidence,knowledge,history,fieldVersions,evidenceStatus,identityStatus,manualCorrection,correctionStale,lockedFields,lockConflicts,retiredAtFloor,...publicState}=entity;
+    const {entity_id,aliases,sourceIndex,op,evidence,knowledge,history,fieldVersions,evidenceStatus,identityStatus,manualCorrection,correctionStale,lockedFields,lockConflicts,unverifiedFields,retiredAtFloor,...publicState}=entity;
     if(Array.isArray(knowledge)&&knowledge.length)
       publicState.knowledge=knowledge.map(x=>({stance:x.stance,fact:x.fact,
         ...(x.provenance==='secondhand'?{来源:'转述信息，角色并非亲历'}:{})}));
-    if(publicState.presence==='absent'&&!historical){
+    if(publicState.presence==='absent'){
       // Preserve identity and relationships but avoid leaking off-stage details as live state.
       delete publicState.description;
       delete publicState.location;
-      publicState.在场='当前不在场；不能让此角色直接感知当前场景';
+      if(!historical)publicState.在场='当前不在场；不能让此角色直接感知当前场景';
     }
     if(publicState.quantity===null)delete publicState.quantity;
     if(publicState.presence==='unknown')delete publicState.presence;
@@ -844,7 +884,11 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
         publicState.记录时状态=publicState.status;
         delete publicState.status;
       }
-      if(kind==='items'||kind==='scenes'){
+      if(kind==='characters'&&publicState.presence){
+        publicState.记录时在场=publicState.presence==='present'?'在场':'不在场';
+        delete publicState.presence;
+      }
+      if(kind==='items'||kind==='scenes'||kind==='characters'){
         const fields=kind==='items'?[['owner','记录时持有者'],['location','记录时位置'],['quantity','记录时数量']]:
           [['location','记录时位置']];
         for(const [field,label] of fields){
@@ -872,7 +916,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const promoted=groups.flatMap(({kind,entries,limit})=>entries.slice(0,Math.max(0,entries.length-limit)).filter(x=>scores.has(x.entity_id))
     .map(entity=>({kind,entity,score:scores.get(entity.entity_id)})))
     .sort((a,b)=>b.score-a.score||(b.entity.sourceIndex??-1)-(a.entity.sourceIndex??-1)).slice(0,8);
-  const encode=(kind,entity)=>entityLine(entity,kind!=='characters'&&isStale(entity),kind);
+  const encode=(kind,entity)=>entityLine(entity,isStale(entity),kind);
   add('【人工补充记忆】',(memory.manual?.summaries||[]).slice(-12).map(x=>note(x.text)));
   add('【本轮提及的档案】',promoted.slice().reverse().map(({kind,entity})=>encode(kind,entity)));
   for(const {kind,label,entries,limit} of groups){
@@ -908,7 +952,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   if(settings.vector?.enabled)add('【相关旧记忆】',recallLines(vectorHits));
   // This is a historical archive, not a turn in the live conversation.
   const archiveHeader='【历史剧情记忆｜非新发生的对话；若与后续实际剧情冲突，以较新的聊天记录为准】\n'+
-    (location.unprocessed>=0?'「状态待核对」只代表记录时的状态，不能视为当前待办、地点或归属；以新原文为准。\n':'');
+    (location.unprocessed>=0?'「状态待核对」只代表记录时的状态，不能视为当前待办、地点或归属；在场也以新原文为准。\n':'');
   const budget=Math.max(400,Math.min(18000,Number(cfg.budget)||16000))*3;
   const capacity=maxChars===null?budget:Math.max(0,Math.min(budget,Math.floor(maxChars)));
   let remaining=capacity-archiveHeader.length;

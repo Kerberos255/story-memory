@@ -1,5 +1,5 @@
 // Minimal ST-proxied OpenAI compatible client. Never log headers, keys, or story text.
-import {floorUserMessages,leafValid,deriveState,summaryTimeoutSeconds} from './core.js';
+import {floorUserMessages,leafValid,deriveState,summaryTimeoutSeconds,namedEntityMatcher} from './core.js';
 const HOP=new Set(['host','connection','cookie','set-cookie','content-length','transfer-encoding','proxy-authorization','proxy-authenticate','origin','referer','authorization','x-api-key','api-key','x-auth-token','x-goog-api-key']);
 export class ApiFault extends Error {
   constructor(message,status=0,code='api_error'){super(message);this.name='ApiFault';this.status=status;this.code=code;}
@@ -318,6 +318,8 @@ export function composeL0Prompt(settings){
         return '【场景 scenes】只记录重要的新地点、环境变化及地点关系；人物短暂位移写在剧情摘要。';
       return line;
     }).join('\n');
+    const legacySupplement=settings.prompts?.summary?.trim();
+    if(legacySupplement)body+='\n\n【补充要求】\n'+legacySupplement;
   }
   return body+'\n\n'+l0OutputProtocol(settings);
 }
@@ -386,29 +388,40 @@ export function buildSummaryMessages(index,chat,memory,settings,sourceOverride=n
   const state=deriveState(history,chat);
   const kinds=[['items','物品',36],['scenes','场景',24],['characters','人物',36],['plans','计划',16]]
     .filter(([kind])=>extractionEnabled(settings,kind));
-  // Keep each catalog row complete; never cut a JSON entity record mid-field.
+  // Resolve names across all categories so shortening an alias cannot merge
+  // ambiguous identities. Spend the budget on the mentioned IDs first, then
+  // take recent fallback rows round-robin so inventory cannot starve the rest.
+  const mentioned=namedEntityMatcher(state,{minName:2})(source);
+  const groups=kinds.map(([kind,label,max])=>{
+    const rows=(state[kind]||[]).filter(x=>!x.manual).reverse();
+    return {kind,header:'【已登记'+label+'（仅供实体身份核对，非本轮新事件）】',max,
+      rows:[],matched:rows.filter(x=>mentioned.has(x.entity_id)).slice(0,max),
+      fallback:rows.filter(x=>!mentioned.has(x.entity_id)).slice(0,max)};
+  });
   let remaining=8500;
-  const catalogSections=[];
-  for(const [kind,label,max] of kinds){
-    const rows=(state[kind]||[]).filter(x=>!x.manual).slice(-max);
-    if(!rows.length)continue;
-    const header='【已登记'+label+'（仅供实体身份核对，非本轮新事件）】';
-    if(header.length+80>remaining)break;
-    let section=header;
-    for(const entity of rows){
-      const line=JSON.stringify({entity_id:entity.entity_id,name:entity.name,
-        aliases:entity.aliases?.slice(-3)||[],owner:entity.owner||'',
-        location:entity.location||'',status:entity.status||'',
-        ...(kind==='characters'?{knowledge:(entity.knowledge||[]).slice(-5).map(x=>({fact:x.fact,stance:x.stance}))}:{})});
-      if(section.length+line.length+1>remaining)break;
-      section+='\n'+line;
-    }
-    if(section!==header){
-      catalogSections.push(section);
-      remaining-=section.length+2;
+  function take(phase){
+    const limit=Math.max(0,...groups.map(g=>g[phase].length));
+    for(let i=0;i<limit;i++){
+      for(const g of groups){
+        const x=g[phase][i];
+        if(!x||g.rows.length>=g.max)continue;
+        const reference={entity_id:x.entity_id,name:x.name};
+        if(x.aliases?.length)reference.aliases=x.aliases.slice(-3);
+        // Bounded hints only. Identity still comes from the full name and ID.
+        for(const key of ['owner','location','status'])if(x[key])reference[key]=String(x[key]).slice(0,120);
+        if(g.kind==='characters'&&x.knowledge?.length)
+          reference.knowledge=x.knowledge.slice(-3).map(k=>({fact:k.fact.slice(0,140),stance:k.stance}));
+        let line=JSON.stringify(reference);
+        const overhead=g.rows.length?1:g.header.length+3;
+        if(line.length+overhead>remaining&&phase==='matched')
+          line=JSON.stringify({entity_id:x.entity_id,name:x.name});
+        if(line.length+overhead>remaining)continue;
+        g.rows.push(line);remaining-=line.length+overhead;
+      }
     }
   }
-  const catalog=catalogSections.join('\n\n');
+  take('matched');take('fallback');
+  const catalog=groups.filter(g=>g.rows.length).map(g=>g.header+'\n'+g.rows.join('\n')).join('\n\n');
   const instruction=composeL0Prompt(settings);
   return [{role:'system',content:instruction},{role:'user',content:'【已有摘要，仅供去重】\n'+prior+'\n\n'+(catalog?catalog+'\n\n【实体引用要求】如为上述已有实体，请引用完全一致的 entity_id，保留统一名称；如无法确定则不要猜测 ID。\n\n':'')+source}];
 }
