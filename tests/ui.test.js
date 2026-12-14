@@ -285,18 +285,18 @@ test('summary settings expose delayed floor count and automatic hiding toggle',(
    queue:{busy:false,enqueueMissing(){}},saveSettings:x=>{saved=x;}});
  view.open();const dialog=body.children[0].shadow.children[1];
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
- const delay=walk(dialog).find(x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
+ const delay=walk(dialog).find(x=>x.className?.includes('sm-summary-number-card')&&walk(x).some(y=>y.textContent==='延迟摘要'));
  assert.ok(delay);
  const delayInput=walk(delay).find(x=>x.tag==='input');
  assert.equal(delayInput.value,'1');
  delayInput.value='4';
  const toggle=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='摘要完成后自动隐藏'));
  assert.ok(toggle);const checkbox=walk(toggle).find(x=>x.tag==='input');
-  assert.equal(checkbox.checked,true);
-  checkbox.checked=false;
+  assert.equal(checkbox.checked,false);
+  checkbox.checked=true;
  find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
  assert.equal(saved.summary.delayFloors,4);
-  assert.equal(saved.summary.autoHide,false);
+  assert.equal(saved.summary.autoHide,true);
 }));
 
 test('restore defaults keeps connection secrets and remembers, asks before replacing settings',()=>withUI(body=>{
@@ -340,8 +340,8 @@ test('restore defaults keeps connection secrets and remembers, asks before repla
     assert.equal(find(dialog,x=>x.className==='sm-settings-draft-note'),undefined);
     assert.equal(cfg.api.temperature,0);
     assert.equal(cfg.api.maxTokens,null);
-     assert.equal(cfg.summary.autoHide,true);
-     assert.equal(cfg.autoSummary,true);
+     assert.equal(cfg.summary.autoHide,false);
+     assert.equal(cfg.autoSummary,false);
     assert.equal(cfg.summary.delayFloors,1);
     assert.equal(cfg.prompts.summaryFull,'');
     assert.equal(cfg.api.mode,'custom');
@@ -925,12 +925,11 @@ test('summary limits use distinct names and auto summary has a real toggle inste
   const toggle=walk(summary).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='自动摘要'));
   assert.ok(toggle);
   const checkbox=find(toggle,x=>x.tag==='input');
-  const delay=walk(summary).find(x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
+  const delay=walk(summary).find(x=>x.className?.includes('sm-summary-number-card')&&walk(x).some(y=>y.textContent==='延迟摘要'));
   const delayInput=find(delay,x=>x.tag==='input');
-  const recent=walk(summary).find(x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='保留正文'));
+  const recent=walk(summary).find(x=>x.className?.includes('sm-summary-number-card')&&walk(x).some(y=>y.textContent==='保留正文'));
   const recentInput=find(recent,x=>x.tag==='input');
-  assert.equal(checkbox.checked,true);assert.equal(delayInput.disabled,false);
-  checkbox.checked=false;checkbox.fire('change');
+  assert.equal(checkbox.checked,false);
   assert.equal(delayInput.disabled,true,'delay is irrelevant while auto summary is off');
   assert.equal(recentInput.disabled,undefined,'manual summary still retains protected recent floors');
   checkbox.checked=true;checkbox.fire('change');assert.equal(delayInput.disabled,false);
@@ -1611,7 +1610,7 @@ test('restored defaults remain only a draft and can be discarded without saving'
   globalThis.window={confirm:()=>answers.shift()??true};
   try{
     const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=>''};
-    const cfg=defaultSettings();cfg.summary.delayFloors=9;
+    const cfg=defaultSettings();cfg.autoSummary=true;cfg.summary.delayFloors=9;
     let writes=0;
     const ui=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,
       queue:{busy:false,enqueueMissing(){}},saveSettings:()=>writes++});
@@ -1621,13 +1620,13 @@ test('restored defaults remain only a draft and can be discarded without saving'
     find(dialog,x=>x.attrs['data-testid']==='reset-settings').fire('click');
     assert.equal(writes,0);
     assert.ok(find(dialog,x=>x.className==='sm-settings-draft-note'));
-    const delay=find(dialog,x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
-    assert.equal(find(delay,x=>x.tag==='input').value,'1');
+    const draftAuto=find(dialog,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='自动摘要'));
+    assert.equal(find(draftAuto,x=>x.tag==='input').checked,false);
     nav('摘要').fire('click');
     assert.ok(nav('设置').className.includes('is-current'),'declined discard must keep reset draft');
     nav('摘要').fire('click');
     nav('设置').fire('click');
-    const original=find(dialog,x=>x.className==='sm-summary-number-card'&&walk(x).some(y=>y.textContent==='延迟摘要'));
+    const original=find(dialog,x=>x.className?.includes('sm-summary-number-card')&&walk(x).some(y=>y.textContent==='延迟摘要'));
     assert.equal(find(original,x=>x.tag==='input').value,'9','discarding reset must restore saved values');
     assert.equal(writes,0);
   }finally{globalThis.window=prevWindow;}
@@ -2400,4 +2399,19 @@ test('archive search finds older entries by alias and description, then resets o
   input.value='指南针';input.fire('input');
   view.resetChatView();view.refresh(true);
   assert.equal(find(dialog,x=>x.attrs['aria-label']==='搜索物品档案').value,'');
+}));
+
+test('first-run trial discloses the API route and queues only the latest pending AI floor',()=>withUI(body=>{
+ const ctx={chat:[{is_user:false,mes:'旧回复'},{is_user:true,mes:'下一步'},{is_user:false,mes:'最近回复'}],
+   chatMetadata:{},getCurrentChatId:()=> 'first-run-trial'};
+ const cfg=defaultSettings();cfg.api.mode='custom';const calls=[];
+ const v=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,
+   queue:{busy:false,enqueueMissing:()=>assert.fail('should not batch'),enqueueTrial:i=>calls.push(i)}});
+ v.open();
+ const dialog=body.children[0].shadow.children[1];
+ const trial=find(dialog,x=>x.tag==='button'&&x.textContent==='试整理一楼');
+ assert.ok(trial&&!trial.disabled);
+ assert.ok(walk(dialog).some(x=>/副 API.+#2.+不会隐藏/.test(x.textContent)));
+ trial.fire('click');
+ assert.deepEqual(calls,[2]);
 }));

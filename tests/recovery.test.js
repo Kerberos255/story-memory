@@ -11,7 +11,7 @@ function setup(count=5){
     getRequestHeaders:()=>({'Content-Type':'application/json'})};
   for(let i=0;i<count;i++)ctx.chat.push(
     {is_user:true,mes:'用户动作 '+i},{is_user:false,mes:'剧情回复 '+i,swipe_id:0});
-  const cfg=defaultSettings();cfg.summary.retry=0;cfg.summary.delayFloors=0;
+  const cfg=defaultSettings();cfg.autoSummary=true;cfg.summary.retry=0;cfg.summary.delayFloors=0;
   cfg.summary.autoHide=false;cfg.summary.leafBatchThreshold=0;
   cfg.api={...cfg.api,mode:'custom',url:'http://127.0.0.1:9999/v1',key:'synthetic',model:'demo'};
   return {ctx,cfg};

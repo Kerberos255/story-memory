@@ -8,7 +8,7 @@ function fixture(){
    chat:[{is_user:true,is_system:false,mes:'找到一枚钥匙。'},{is_user:false,is_system:false,mes:'拿着钥匙走进房间。',swipe_id:0}],
    chatMetadata:{},getCurrentChatId:()=>id,getRequestHeaders:()=>({'Content-Type':'application/json'}),saveMetadataDebounced:()=>{saved++;}
  };
- const settings=defaultSettings();settings.summary.retry=0;settings.summary.chapterEvery=30;
+ const settings=defaultSettings();settings.autoSummary=true;settings.summary.retry=0;settings.summary.chapterEvery=30;
  settings.api={...settings.api,mode:'custom',url:'http://127.0.0.1:9999/v1',key:'synthetic-test-only',model:'test-model'};
  return {ctx,settings,setChatId:newId=>{id=newId;},getSaved:()=>saved};
 }
@@ -353,4 +353,40 @@ test('same-named chats under different owners release the queue without overlapp
    assert.equal(hostCalls,2,'host slot is reusable once old generation settles');
    assert.equal(readMemory(f.ctx).leaves[1].summary,'新聊天主摘要');
  }finally{finishOld?.(makeSummary('清理'));globalThis.fetch=oldFetch;}
+});
+
+test('one-floor trial does not hide, auto retry, or run compression even when settings were enabled',async()=>{
+ const f=fixture(),cfg=f.settings;
+ cfg.api.mode='main';cfg.summary.autoHide=true;cfg.summary.keepRecent=0;cfg.summary.delayFloors=0;cfg.summary.leafBatchThreshold=2;
+ f.ctx.chat.push({is_user:true,mes:'后来'},{is_user:false,mes:'最终'});
+ let calls=0,saves=0;
+ f.ctx.generateRaw=async()=>{calls++;return '{"summary":"一次试整理"}';};
+ f.ctx.saveChat=async()=>{saves++;};
+ const q=new SummaryQueue(()=>f.ctx,()=>cfg,()=>{});
+ try{
+   q.enqueueTrial(1);await idle(q);q.enqueueTrial(3);await idle(q);
+   assert.equal(calls,2);assert.equal(saves,0);
+   assert.equal(readMemory(f.ctx).chapters.length,0);
+   assert.equal(f.ctx.chat.filter(x=>x.is_system).length,0);
+ }finally{q.cancel(false);}
+});
+
+test('a known small host budget restores previously hidden originals, without rewriting the stored summary',async()=>{
+ const f=fixture(),cfg=f.settings;cfg.injection.budget=16000;cfg.summary.keepRecent=0;cfg.summary.delayFloors=0;cfg.summary.autoHide=true;
+ const {commitLeaf,userFingerprint,normalizeDelta,messageFingerprint}=await import('../core.js');
+ const m=commitLeaf(readMemory(f.ctx),1,messageFingerprint(f.ctx.chat[1]),normalizeDelta({
+   summary:'只能用正文把这个关键事实传回去。'+'过长的摘要。'.repeat(210)
+ }),userFingerprint(f.ctx.chat,1),true);
+ writeMemory(f.ctx,m);
+ for(const row of f.ctx.chat){row.is_system=true;row.extra={story_memory_hidden:true};}
+ let saved=0;f.ctx.saveChat=async()=>{saved++;};
+ f.ctx.getTokenCountAsync=async s=>s.length;
+ const q=new SummaryQueue(()=>f.ctx,()=>cfg,()=>{},{hostBudget:async()=>384});
+ try{
+   assert.equal(await q.protectOriginals(f.ctx),2);
+   assert.equal(await q.hideCompleted(),0);
+   assert.equal(saved,1);
+   assert.equal(readMemory(f.ctx).leaves[1].summary,m.leaves[1].summary);
+   assert.equal(f.ctx.chat.some(x=>x.is_system),false);
+ }finally{q.cancel(false);}
 });

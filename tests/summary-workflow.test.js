@@ -62,7 +62,7 @@ test('long floor summarizes each chunk and keeps its earliest item and latest ch
   const committed=commitLeaf(freshMemory(),1,messageFingerprint(chat[1]),outcome,userFingerprint(chat,1),true);
   assert.equal(committed.leaves[1].sourceComplete,true);
   assert.equal(committed.leaves[1].sourceParts.length,outcome.sourceParts.length);
-  settings.summary.keepRecent=0;settings.summary.delayFloors=0;
+  settings.summary.autoHide=true;settings.summary.keepRecent=0;settings.summary.delayFloors=0;
   assert.deepEqual(hideReadyIndices(committed,chat,settings),[0,1],
     'after full verified multi-request coverage, original messages can be hidden safely');
   const legacy=commitLeaf(freshMemory(),1,messageFingerprint(chat[1]),outcome,userFingerprint(chat,1));
