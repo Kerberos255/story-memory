@@ -519,10 +519,17 @@ export function mountUI(api){
       const floor=status.pending.at(-1);
       const card=el('section','sm-first-trial');
       const text=el('div','sm-first-trial-copy');
-      text.append(el('strong','','先试整理一楼'),el('p','sm-help',floor===undefined
-        ?'等有一条 AI 回复后再试。自动整理保持关闭。'
-        :'只用'+(cfg.api?.mode==='custom'?'副':'主')+' API 整理最近一条待摘要的回复（#'+floor+'）。不会隐藏原文或批量补摘。'));
-      const trial=button('试整理一楼',()=>api.queue.enqueueTrial(floor),'sm-btn sm-btn-primary');
+      text.append(el('strong','','首次摘要'));
+      const hint=el('p','sm-help');
+      if(floor===undefined){
+        hint.textContent='有可整理的 AI 回复后，即可生成摘要。';
+      }else{
+        const route=cfg.api?.mode==='custom'?'独立副 API':'主 API';
+        hint.append('使用'+route+' 为最近待处理的 AI ',
+          el('span','sm-first-trial-floor','回复 #'+floor),' 生成摘要，不会隐藏原文。');
+      }
+      text.append(hint);
+      const trial=button('生成单条摘要',()=>api.queue.enqueueTrial(floor),'sm-btn sm-btn-primary');
       trial.disabled=busy||floor===undefined;
       card.append(text,trial);body.append(card);
     }
