@@ -133,7 +133,7 @@ export function mountUI(api){
   let dirtyEditor=false,settingsDraft=null,settingsReadDirty=()=>false;
   let timelineView='floor',timelineQuery='';
   const cursors={floor:{},chapter:{}};
-  const collectionLimits=new Map();
+  const collectionLimits=new Map(),collectionQueries=new Map();
   let renderedNavPage=null,scheduledRefresh=null;
   const pendingView={expanded:'failed',all:false,limit:40};
   // Queue progress must not replace an in-progress form or destroy nested dialogs.
@@ -897,7 +897,6 @@ export function mountUI(api){
       if(kind==='plans'||kind==='characters')return group(a)-group(b)||(b.sourceIndex??-1)-(a.sourceIndex??-1);
       return 0;
     });
-    const visibleCount=collectionLimits.get(kind)||60,visible=entries.slice(0,visibleCount);
     const rules=Object.entries(mem.entityAliases?.[kind]||{});
     const join=(...values)=>[...new Set(values.filter(Boolean))].join(' · ');
     const extract=x=>{
@@ -929,16 +928,75 @@ export function mountUI(api){
       };
     };
     const options={scope:'entity:'+kind,lazyDetails:true,collection:true,inventory:kind==='items'};
-    const cards=(label,rows)=>recordCards(label,rows,extract,null,x=>entityDrawer(kind,x,entries,rules),options);
-    if(kind==='plans'||kind==='characters'){
-      const older=location.unprocessed>=0;
-      const labels=kind==='plans'?[older?'未完结记录（待核对）':'进行中与伏笔','已完成／已结束']:
-        [older?'记录为在场':'在场',older?'记录为不在场':'不在场','未确认'];
-      labels.forEach((label,i)=>cards(label,visible.filter(x=>group(x)===i)));
-    }else cards(kind==='items'?'物品清单':'场景档案',visible);
-    if(entries.length>visibleCount)body.append(button('加载更多'+heading+'（还有 '+(entries.length-visibleCount)+' 条）',()=>{
-      collectionLimits.set(kind,visibleCount+60);render();
-    },'sm-btn sm-btn-text'));
+    const archived=(state.archived?.[kind]||[]).slice().reverse();
+    const results=el('section','sm-collection-results');
+    const toolbar=el('div','sm-collection-search');
+    const input=el('input','sm-input');input.type='search';input.maxLength=160;
+    input.placeholder='搜名称、别名或说明';input.setAttribute('aria-label','搜索'+heading+'档案');input.setAttribute('data-collection-search',kind);
+    input.value=collectionQueries.get(kind)||'';
+    const count=el('p','sm-collection-count');count.setAttribute('aria-live','polite');
+    const clear=button('清空',()=>{input.value='';search();input.focus?.();},'sm-btn sm-btn-text');
+    toolbar.append(input,clear,count);
+    if(entries.length||archived.length)body.append(toolbar);
+    body.append(results);
+    const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().trim();
+    const aliasesById=new Map(),aliasesByName=new Map();
+    for(const [,rule] of rules){
+      const map=rule.targetId?aliasesById:aliasesByName;
+      const key=rule.targetId||entityNameKey(rule.to);
+      if(!map.has(key))map.set(key,[]);
+      map.get(key).push(rule.name);
+    }
+    let index;
+    const buildIndex=()=>new Map([...entries,...archived].map(row=>[row,[
+      row.name,...(row.aliases||[]),row.description,
+      ...(aliasesById.get(row.entity_id)||[]),...(aliasesByName.get(entityNameKey(row.name))||[])
+    ].map(normalize).join(' ')]));
+    let searchesActive=60,searchesArchived=30;
+    const paint=()=>{
+      const query=normalize(input.value),terms=query?query.split(/\s+/):[];
+      if(terms.length)index??=buildIndex();
+      const matches=row=>terms.every(token=>index.get(row).includes(token));
+      const activeRows=terms.length?entries.filter(matches):entries;
+      const archivedRows=terms.length?archived.filter(matches):archived;
+      const activeLimit=terms.length?searchesActive:collectionLimits.get(kind)||60;
+      const archiveKey='archived:'+kind;
+      const archiveLimit=terms.length?searchesArchived:collectionLimits.get(archiveKey)||30;
+      const visible=activeRows.slice(0,activeLimit);
+      clear.hidden=!input.value;
+      count.textContent=terms.length
+        ?'找到 '+(activeRows.length+archivedRows.length)+' 条 · 含 '+archivedRows.length+' 条归档':'';
+      results.replaceChildren();
+      const cards=(label,rows)=>recordCards(label,rows,extract,null,x=>entityDrawer(kind,x,entries,rules),
+        {...options,container:results});
+      if(kind==='plans'||kind==='characters'){
+        const older=location.unprocessed>=0;
+        const labels=kind==='plans'?[older?'未完结记录（待核对）':'进行中与伏笔','已完成／已结束']:
+          [older?'记录为在场':'在场',older?'记录为不在场':'不在场','未确认'];
+        labels.forEach((label,i)=>cards(label,visible.filter(x=>group(x)===i)));
+      }else cards(kind==='items'?'物品清单':'场景档案',visible);
+      if(activeRows.length>activeLimit)results.append(button('加载更多'+heading+'（还有 '+(activeRows.length-activeLimit)+' 条）',()=>{
+        if(terms.length)searchesActive+=60;else collectionLimits.set(kind,activeLimit+60);
+        paint();
+      },'sm-btn sm-btn-text'));
+      recordCards('已归档'+heading,archivedRows.slice(0,archiveLimit),x=>({title:x.name,
+        subtitle:'归档于 #'+x.retiredAtFloor,
+        description:x.description||'这条状态已被后续剧情移除；完整来源仍保存在楼层摘要中。'
+      }),null,entityHistoryDetails,{scope:'archive:'+kind,lazyDetails:true,container:results});
+      if(archivedRows.length>archiveLimit)results.append(button('加载更多归档（还有 '+(archivedRows.length-archiveLimit)+' 条）',()=>{
+        if(terms.length)searchesArchived+=30;else collectionLimits.set(archiveKey,archiveLimit+30);
+        paint();
+      },'sm-btn sm-btn-text'));
+      if(terms.length&&!activeRows.length&&!archivedRows.length)
+        results.append(el('p','sm-help sm-collection-no-match','没有匹配的档案，试试其他名字或关键词。'));
+    };
+    const search=()=>{
+      collectionQueries.set(kind,input.value);
+      searchesActive=60;searchesArchived=30;paint();
+    };
+    input.addEventListener('input',event=>{if(!event.isComposing)search();});
+    input.addEventListener('compositionend',search);
+    paint();
     const warnings=state.ambiguities?.[kind]||[];
     if(warnings.length){
       const notice=el('details','sm-entity-history sm-entity-ambiguity');
@@ -947,12 +1005,6 @@ export function mountUI(api){
         '#'+issue.sourceIndex+' · '+issue.name+'：'+issue.reason));
       body.append(notice);
     }
-    const archived=(state.archived?.[kind]||[]).slice(-30).reverse();
-    recordCards('已归档'+heading,archived,x=>({title:x.name,
-      subtitle:'归档于 #'+x.retiredAtFloor,
-      description:x.description||'这条状态已被后续剧情移除；完整来源仍保存在楼层摘要中。'
-    }),null,entityHistoryDetails,{scope:'archive:'+kind,lazyDetails:true});
-
     const aliases=Object.entries(mem.entityAliases?.[kind]||{}).map(([key,rule])=>({...rule,key}));
     if(entries.length>=2||aliases.length){
       const panel=el('details','sm-manual sm-entity-merge-panel');
@@ -1543,90 +1595,76 @@ export function mountUI(api){
     header.append(heading,close);
     const content=el('div','sm-record-modal-body');
     const explanation=el('p','sm-help','');
-    const stats=textStats();
     const textarea=textArea(result||'当前没有需要发送的记忆。',10);
     textarea.readOnly=true;textarea.setAttribute('aria-label','发送预览内容');
-    let showSnapshot=false,simulated=result,previewEpoch=0,previewReady=false;
-    const budgetLabel=el('p','sm-preview-counter','记忆用量 · 统计中…');
-    const skippedLabel=el('p','sm-preview-skipped','跳过记录 · 统计中…');
+    const raw=el('details','sm-injection-raw');
+    raw.append(disclosureHeading('查看完整记忆文本'),textarea);
+    const metrics=el('div','sm-injection-metrics');
+    const metricLabel=el('p','sm-injection-metric-label','可发送的自动档案');
+    const figures=['发详情','只列名','没发'].map(label=>{
+      const item=el('div','sm-injection-metric'),value=el('strong','','—');
+      item.append(value,el('span','',label));metrics.append(item);return value;
+    });
+    const budget=el('p','sm-preview-counter');
+    const breakdown=el('details','sm-injection-breakdown');
+    const breakdownTitle=el('span','','按类别查看');
+    const breakdownHead=el('summary','sm-entity-history-heading');
+    breakdownHead.append(breakdownTitle,svg('chevron'));
+    const rows=el('div','sm-injection-breakdown-list');
+    breakdown.append(breakdownHead,rows);
+    content.append(explanation,metricLabel,metrics,budget,breakdown,raw);
+    let showSnapshot=false,simulated=result,previewEpoch=0,previewReady=false,previewFailed=false;
     const update=()=>{
       const epoch=++previewEpoch;
-      const value=String(showSnapshot?(snapshot?.text||''):simulated||'');
+      const value=String(showSnapshot?snapshot?.text||'':simulated||'');
+      const report=showSnapshot?snapshot?.usage:previewReady?usage:null;
+      const disabled=!showSnapshot&&!canSimulate;
       explanation.textContent=showSnapshot?'这是上轮提交给酒馆的扩展记忆，不是模型请求全文。':canSimulate
-        ?'按当前设置模拟（不联网），不包含线上语义召回。选中与跳过的原因见下方。':savedEnabled?'停用尚未保存。保存后才会停止发送扩展记忆。':'已停用剧情记忆，不会发送扩展记忆。';
-      textarea.value=value||(!showSnapshot&&!canSimulate?'按当前设置，剧情记忆停用，不会发送扩展记忆。':'当前没有需要发送的记忆。');
-      stats.chars.textContent=characterCount(value).toLocaleString();
-      stats.token.textContent='计算中…';
-      budgetLabel.textContent=(showSnapshot?'上轮提交给酒馆的记忆':'按当前设置模拟')+' · Token 统计中…';
-      breakdown.hidden=showSnapshot||!canSimulate;
-      skippedLabel.hidden=showSnapshot||!canSimulate;
-      if(!showSnapshot){
-        if(!canSimulate){stats.token.textContent='0';budgetLabel.textContent='按当前设置模拟 · 已停用';return;}
-        if(previewReady){
-          stats.token.textContent=usage.usedTokens.toLocaleString()+(usage.tokenEstimated?'（粗略估算）':'');
-          budgetLabel.textContent='按当前设置模拟 · '+(usage.tokenEstimated?'约 ':'')+
-            usage.usedTokens.toLocaleString()+' / '+usage.budgetTokens.toLocaleString()+' Tokens'+
-            (usage.tokenAdjusted?' · 已按 Token 上限重新筛选':'');
-        }
-        return;
-      }
-      void countTokens(ctx,value).then(measured=>{
+        ?'按当前设置模拟，不联网，不含线上语义召回。':savedEnabled
+          ?'停用尚未保存。保存后才会停止发送扩展记忆。':'已停用剧情记忆，不会发送扩展记忆。';
+      textarea.value=value||(disabled?'按当前设置，剧情记忆停用，不会发送扩展记忆。':'当前没有需要发送的记忆。');
+      textarea.scrollTop=0;
+      metricLabel.hidden=metrics.hidden=!report?.entities;
+      for(const [i,key] of ['details','names','unsent'].entries())
+        figures[i].textContent=report?.entities?.[key]?.toLocaleString()??'—';
+      budget.textContent=disabled?'按当前设置模拟 · 已停用':
+        report?.tokenLimitFailed?'预算校验未通过，没有发送扩展记忆。':
+        report?(report.tokenEstimated?'保守估算 ':'')+report.usedTokens.toLocaleString()+' / '+
+          report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符'+
+          (report.tokenAdjusted?' · 已按预算重新筛选':''):
+        !showSnapshot&&previewFailed?'分词统计失败，未确认发送预算。':
+        showSnapshot?'上轮提交给酒馆的记忆 · 正在统计 Token…':'正在统计 Token…';
+      if(showSnapshot&&!report)void countTokens(ctx,value).then(measured=>{
         if(recordOverlay!==overlay||epoch!==previewEpoch)return;
-        stats.token.textContent=measured.tokens.toLocaleString()+(measured.estimated?'（粗略估算）':'');
-        budgetLabel.textContent=(showSnapshot?'上轮提交给酒馆的记忆':'按当前设置模拟')+
-          ' · 约 '+measured.tokens.toLocaleString()+' Tokens';
+        budget.textContent=(measured.estimated?'约 ':'')+measured.tokens.toLocaleString()+
+          ' Tokens · '+characterCount(value).toLocaleString()+' 字符';
       });
-    };
-    content.append(explanation,stats.wrap,budgetLabel,skippedLabel);
-    const breakdown=el('details','sm-injection-breakdown');
-    const breakdownTitle=el('summary','sm-entity-history-heading','记忆组成 · 统计中…');
-    breakdown.append(breakdownTitle);
-    const breakdownList=el('div','sm-injection-breakdown-list');
-    const refreshBreakdown=()=>{
-      breakdownList.replaceChildren();
-      const sections=usage.sections||[];
-      let selected=0,skippedBudget=0,skippedDuplicate=0,skippedEmpty=0;
-      const cold=sections.find(x=>x.cold);
+      const sections=report?.sections||[];
+      breakdown.hidden=!sections.length;
+      breakdownTitle.textContent='按类别查看 · '+sections.length+' 类';
+      rows.replaceChildren();
       for(const section of sections){
-        if(!section.cold){
-          selected+=section.selected;
-          skippedBudget+=section.skippedBudget||0;
-          skippedDuplicate+=section.skippedDuplicate||0;
-          skippedEmpty+=section.skippedEmpty||0;
-        }
         const row=el('div','sm-injection-breakdown-row');
         const details=[
-          section.selected+(section.cold?' 个名称已列入':' 条已选'),
+          section.selected+(section.cold?' 个仅列名':showSnapshot?' 条已发送':' 条已选'),
           section.chars.toLocaleString()+' 字符',
           ...(section.skippedBudget?[section.cold?'名录未列 '+section.skippedBudget+' 条':'容量不足 '+section.skippedBudget+' 条']:[]),
           ...(section.skippedDuplicate?['重复 '+section.skippedDuplicate+' 条']:[]),
           ...(section.skippedEmpty?['空记录 '+section.skippedEmpty+' 条']:[])
         ];
-        row.append(el('span','',section.title.replace(/[【】]/g,'')),
-          el('span','',details.join(' · ')));
+        row.append(el('span','',section.title.replace(/[【】]/g,'')),el('span','',details.join(' · ')));
         const samples=section.skippedSamples||[];
         if(samples.length){
           const examples=el('details','sm-injection-skipped');
-          const caption=el('summary','sm-injection-skipped-head',
-            '查看跳过示例 · '+samples.length+' 条'+(section.omitted>samples.length?'（仅展示部分）':''));
-          examples.append(caption);
-          for(const sample of samples){
+          examples.append(el('summary','sm-injection-skipped-head',
+            '查看跳过示例 · '+samples.length+' 条'+(section.omitted>samples.length?'（仅展示部分）':'')));
+          for(const sample of samples)
             examples.append(el('p','sm-injection-skipped-row',sample.reason+' · '+(sample.preview||'无文本')));
-          }
           row.append(examples);
         }
-        breakdownList.append(row);
+        rows.append(row);
       }
-      const skipped=skippedBudget+skippedDuplicate+skippedEmpty;
-      skippedLabel.textContent=usage.tokenLimitFailed
-        ?'本次记忆未发送：反复校验后仍无法满足 Token 限制。'
-        :'本轮候选 '+(selected+skipped)+' 条 · 已选 '+selected+' 条 · 跳过 '+skipped+
-          ' 条（容量不足 '+skippedBudget+'、重复 '+skippedDuplicate+'、空记录 '+skippedEmpty+'）'+
-          (cold?' · 名录补 '+cold.selected+' 个，仍未覆盖 '+cold.omitted+' 个':'');
-      breakdownTitle.textContent='按类别查看选中与跳过 · '+sections.length+' 类';
     };
-    breakdown.append(breakdownList);
-    content.append(breakdown,textarea);
     update();
     const footer=el('div','sm-record-modal-footer');
     if(hasSnapshot){
@@ -1649,13 +1687,10 @@ export function mountUI(api){
     if(canSimulate)void injectionTextWithinBudget(memory,ctx?.chat||[],cfg,[],recalled,
       value=>countTokens(ctx,value),usage,ctx?.name1||'').then(value=>{
       if(recordOverlay!==overlay||typeof document==='undefined')return;
-      simulated=value;previewReady=true;refreshBreakdown();update();
+      simulated=value;previewReady=true;update();
     }).catch(()=>{
       if(recordOverlay!==overlay||typeof document==='undefined')return;
-      previewReady=false;
-      stats.token.textContent='统计失败';
-      budgetLabel.textContent='当前分词器统计失败；未能确认实际发送 Token。';
-      skippedLabel.textContent='本轮预算筛选未能完成，请检查酒馆分词器。';
+      previewFailed=true;update();
     });
     close.focus?.();
   }
@@ -1666,7 +1701,8 @@ export function mountUI(api){
     if(timelineSearchTimer!==null){clearTimeout(timelineSearchTimer);timelineSearchTimer=null;}
     const focusedSearch=page==='summaries'&&
       shadow.activeElement?.getAttribute?.('aria-label')==='搜索剧情时间线';
-    const selection=focusedSearch?shadow.activeElement.selectionStart:null;
+    const focusedCollection=shadow.activeElement?.getAttribute?.('data-collection-search')===page;
+    const selection=focusedSearch||focusedCollection?shadow.activeElement.selectionStart:null;
     const focusedRecord=page==='summaries'?shadow.activeElement?.getAttribute?.('data-reading-focus'):null;
     const preservedScroll=body.scrollTop;
     body.replaceChildren();dirtyEditor=false;
@@ -1689,8 +1725,8 @@ export function mountUI(api){
     else if(page==='settings')renderSettings();
     if(notice)showNotice(notice);
     body.scrollTop=preservedScroll;
-    if(focusedSearch){
-      const search=body.querySelector('[aria-label="搜索剧情时间线"]');
+    if(focusedSearch||focusedCollection){
+      const search=body.querySelector(focusedCollection?'[data-collection-search]':'[aria-label="搜索剧情时间线"]');
       search?.focus?.();
       if(Number.isInteger(selection))search?.setSelectionRange?.(selection,selection);
     }else if(focusedRecord){
@@ -1715,7 +1751,7 @@ export function mountUI(api){
     openDetails.clear();entityTabs.clear();showCompletedMetrics=false;
     if(timelineSearchTimer!==null){clearTimeout(timelineSearchTimer);timelineSearchTimer=null;}
     pendingView.expanded='failed';pendingView.all=false;pendingView.limit=40;
-    collectionLimits.clear();
+    collectionLimits.clear();collectionQueries.clear();
   },refresh(force=false){
     // Coalesce bursts of queue state changes into one paint; no form or modal
     // is replaced while its editor is active. Explicit user edits stay immediate.

@@ -1248,7 +1248,7 @@ test('entity correction stays collapsed by default and updates only after explic
   assert.match(css,/@media\(max-width:700px\)\{\.sm-entity-correction-fields\{grid-template-columns:1fr\}/);
 }));
 
-test('injection preview reveals per-section character count in a collapsed drawer',()=>withUI(body=>{
+test('injection preview separates collapsed breakdown from original text',()=>withUI(async body=>{
   const chat=[{is_user:false,mes:'记住这些剧情',swipe_id:0}];
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary:'回到故乡'}));
   const ctx={chat,chatMetadata:{},getCurrentChatId:()=> 'budget-ui'};
@@ -1260,9 +1260,10 @@ test('injection preview reveals per-section character count in a collapsed drawe
   const drawer=find(dialog,x=>x.className==='sm-injection-breakdown');
   assert.ok(drawer);
   assert.equal(drawer.open,false);
-  assert.ok(walk(drawer).some(x=>String(x.textContent||'').includes('记忆组成')));
-  assert.ok(walk(dialog).some(x=>x.textContent==='Token（约）'));
-  assert.ok(walk(dialog).some(x=>x.textContent==='字符数'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(walk(drawer).some(x=>String(x.textContent||'').includes('按类别查看')));
+  assert.equal(find(dialog,x=>x.className==='sm-injection-raw').open,false);
+  assert.equal(walk(dialog).filter(x=>x.className==='sm-preview-counter').length,1);
 }));
 
 test('plans, items, scenes and characters share tidy metadata and closed utility rows',()=>withUI(body=>{
@@ -1343,7 +1344,7 @@ test('settings show consistent concise Chinese labels and readable preview namin
   assert.ok(walk(modal).some(x=>x.className==='sm-record-modal-title'&&x.textContent==='发送预览'));
   assert.ok(walk(modal).some(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容'));
   assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('按当前设置模拟')));
-  assert.equal(walk(modal).filter(x=>x.className==='sm-preview-stat').length,2);
+  assert.deepEqual(walk(modal).filter(x=>x.className==='sm-injection-metric').map(x=>x.children[1].textContent),['发详情','只列名','没发']);
   assert.match(readFileSync(new URL('../style.css',import.meta.url),'utf8'),/\.sm-preview-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-accordion-head\{display:flex;align-items:center;justify-content:space-between;gap:12px/);
@@ -1408,12 +1409,12 @@ test('Token counters use native tokenizer and Unicode characters correctly',()=>
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   await new Promise(resolve=>setImmediate(resolve));
-  const stats=walk(dialog).filter(x=>x.className==='sm-preview-stat');
-  assert.equal(stats.length,2);
-  assert.equal(walk(stats[0]).find(x=>x.className==='sm-preview-stat-value').textContent,'37');
+  const stats=find(dialog,x=>x.className==='sm-preview-counter');
+  assert.match(stats.textContent,/^37 \/ /);
+  assert.equal(walk(dialog).filter(x=>x.className==='sm-preview-stat').length,0);
   const area=walk(dialog).find(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容');
   const {characterCount}=await import('../text-stats.js');
-  assert.equal(Number(walk(stats[1]).find(x=>x.className==='sm-preview-stat-value').textContent.replace(/,/g,'')),characterCount(area.value));
+  assert.ok(stats.textContent.endsWith(characterCount(area.value).toLocaleString()+' 字符'));
 }));
 
 test('field locks render as compact controls and warn before overwriting newer plot facts',()=>withUI(body=>{
@@ -1560,20 +1561,14 @@ test('injection preview shows actual token usage and explains excluded candidate
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   await new Promise(resolve=>setTimeout(resolve,20));
-  const skipped=find(dialog,x=>x.className==='sm-preview-skipped');
-  assert.ok(skipped);
-  assert.match(skipped.textContent,/跳过 3 条/);
-  assert.match(skipped.textContent,/容量不足 1、重复 1、空记录 1/);
   const usage=find(dialog,x=>x.className==='sm-preview-counter');
   assert.match(usage.textContent,/400 Tokens/);
   const drawer=find(dialog,x=>x.className==='sm-injection-breakdown');
-  assert.ok(walk(drawer).some(x=>String(x.textContent||'').includes('容量不足 1 条')));
+  assert.ok(walk(drawer).some(x=>/容量不足 1 条.*重复 1 条.*空记录 1 条/.test(x.textContent)));
   const field=find(dialog,x=>x.attrs['aria-label']==='发送预览内容');
-  assert.ok(field);assert.ok(field.value.includes('短记忆'));
-  const bodyContent=find(dialog,x=>x.className==='sm-record-modal-body'&&
-    walk(x).some(y=>y.className==='sm-preview-skipped'));
-  assert.ok(bodyContent.children.indexOf(skipped)<bodyContent.children.indexOf(field),
-    'over-budget alert must stay above the long memory textarea');
+  assert.ok(field.value.includes('短记忆'));
+  assert.equal(field.parent.open,false,'large payload is collapsed on open');
+
 }));
 
 test('settings drafts require confirmation before navigation and closing, while reverted edits do not',()=>withUI(body=>{
@@ -1897,7 +1892,7 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
   assert.ok(find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆'));
-  assert.ok(find(overlay,x=>x.tag==='summary'&&x.textContent.includes('记忆组成')));
+  assert.ok(find(overlay,x=>x.tag==='summary'&&walk(x).some(y=>y.textContent.includes('按类别查看'))));
   const previewFoot=find(overlay,x=>x.className==='sm-record-modal-footer');
   const previewClose=find(overlay,x=>x.className==='sm-record-modal-close');
   focusName='';
@@ -2017,13 +2012,15 @@ test('sending preview uses a compact scrollable reader without resizing or trunc
   const content=find(panel,x=>x.className==='sm-record-modal-body');
   assert.ok(content);
   assert.equal(footer.parent,panel);
-  assert.equal(area.parent,content);
+  assert.equal(area.parent.className,'sm-injection-raw');
+  assert.equal(area.parent.parent,content);
+  assert.equal(area.parent.open,false);
   find(footer,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
   assert.equal(area.value,longText,'last-sent text is shown in full, not sliced');
   assert.ok(find(footer,x=>x.tag==='button'&&x.textContent==='返回模拟预览'));
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
-  assert.match(css,/\.sm-injection-modal \.sm-record-modal-body>\.sm-textarea\{[\s\S]*?max-height:min\(280px,42dvh\)/);
-  assert.match(css,/\.sm-injection-modal \.sm-record-modal-body>\.sm-textarea\{[\s\S]*?resize:none/);
+  assert.match(css,/\.sm-injection-raw>\.sm-textarea\{[\s\S]*?max-height:min\(280px,42dvh\)/);
+  assert.match(css,/\.sm-injection-raw>\.sm-textarea\{[\s\S]*?resize:none/);
   assert.match(css,/@media\(max-width:700px\)\{[\s\S]*?max-height:min\(230px,35dvh\)/);
   find(footer,x=>x.tag==='button'&&x.textContent==='关闭').fire('click');
   assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
@@ -2363,4 +2360,44 @@ test('scene badges distinguish confirmed location from the last known place on u
   view.refresh(true);
   assert.ok(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='最近已知地点'));
   assert.equal(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='当前所在'),undefined);
+}));
+
+test('archive search finds older entries by alias and description, then resets on chat change',()=>withUI(body=>{
+  const chat=[];
+  let memory=freshMemory();
+  const put=(name,op,description='')=>{
+    const floor=chat.length;chat.push({is_user:false,mes:name+op});
+    memory=commitLeaf(memory,floor,messageFingerprint(chat[floor]),
+      normalizeDelta({summary:name+op,items:[{name,op,description}]}));
+  };
+  put('远征指南针','add','只有蓝雨季才能转动');
+  put('远征指南针','remove');
+  for(let i=1;i<=34;i++){put('藏品'+i,'add');put('藏品'+i,'remove');}
+  put('旅店钥匙','add','黄铜制作');
+  const archived=deriveState(memory,chat).archived.items.find(x=>x.name==='远征指南针');
+  memory.entityAliases.items={海雾罗盘:{name:'海雾罗盘',to:'远征指南针',targetId:archived.entity_id}};
+  const ctx={chat,chatMetadata:{},getCurrentChatId:()=> 'search-local'};
+  const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,queue:{busy:false}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='物品')).fire('click');
+  const names=()=>walk(dialog).filter(x=>x.className==='sm-record-label').map(x=>x.textContent);
+  assert.equal(names().length,31);
+  assert.ok(!names().includes('远征指南针'));
+  find(dialog,x=>x.textContent==='加载更多归档（还有 5 条）').fire('click');
+  assert.ok(names().includes('远征指南针'));
+  const input=find(dialog,x=>x.attrs['aria-label']==='搜索物品档案');
+  for(const keyword of ['海雾罗盘','蓝雨 季','指南针']){
+    input.value=keyword;input.fire('input');
+    assert.deepEqual(names(),['远征指南针']);
+    assert.ok(walk(dialog).some(x=>x.textContent==='找到 1 条 · 含 1 条归档'));
+  }
+  expandRecord(find(dialog,x=>x.className==='sm-record'));
+  assert.ok(find(dialog,x=>x.textContent==='归档于 #1'));
+  input.value='not found';input.fire('input');
+  assert.deepEqual(names(),[]);assert.ok(find(dialog,x=>x.className?.includes('sm-collection-no-match')));
+  find(dialog,x=>x.textContent==='清空').fire('click');
+  assert.ok(names().includes('旅店钥匙'));
+  input.value='指南针';input.fire('input');
+  view.resetChatView();view.refresh(true);
+  assert.equal(find(dialog,x=>x.attrs['aria-label']==='搜索物品档案').value,'');
 }));

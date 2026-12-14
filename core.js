@@ -390,7 +390,7 @@ export function removeManual(memory,kind,id){
   if(position<0)throw Error('记录不存在');
   list.splice(position,1);next.revision++;return next;
 }
-export function validChapters(memory,chat){
+export function validChapters(memory,chat,validFloors=null){
   const valid=new Set();
   const chapters=[];
   for(const c of memory.chapters||[]){
@@ -398,7 +398,7 @@ export function validChapters(memory,chat){
     const okay=c.children.every(id=>{
       if(id.startsWith('floor:')){
         const index=Number(id.slice(6)),leaf=memory.leaves?.[index];
-        return Boolean(leaf&&leafValid(memory,chat,index));
+        return Boolean(leaf&&(validFloors?validFloors.has(index):leafValid(memory,chat,index)));
       }
       return valid.has(id);
     });
@@ -520,11 +520,11 @@ function cloneStateEntity(entity){
 function cloneStateMap(map){
   return new Map([...map].map(([key,value])=>[key,cloneStateEntity(value)]));
 }
-function makeStateCheckpoint(memory,chat,floors,throughFloor,validCount,aliasKey,state){
+function makeStateCheckpoint(memory,isValid,floors,throughFloor,validCount,aliasKey,state){
   const prefix=[];
   for(const index of floors){
     if(index>throughFloor)break;
-    prefix.push({index,ref:memory.leaves[index],valid:leafValid(memory,chat,index)});
+    prefix.push({index,ref:memory.leaves[index],valid:isValid(index)});
   }
   return {
     throughFloor,validCount,aliasKey,prefix,
@@ -537,14 +537,14 @@ function makeStateCheckpoint(memory,chat,floors,throughFloor,validCount,aliasKey
     pendingMergeTargets:[...(state.pendingMergeTargets||[])]
   };
 }
-function checkpointMatches(checkpoint,memory,chat,floors,aliasKey){
+function checkpointMatches(checkpoint,memory,isValid,floors,aliasKey){
   if(checkpoint.aliasKey!==aliasKey)return false;
   let position=0;
   for(const index of floors){
     if(index>checkpoint.throughFloor)break;
     const previous=checkpoint.prefix[position++];
     if(!previous||previous.index!==index||previous.ref!==memory.leaves[index]||
-      previous.valid!==leafValid(memory,chat,index))return false;
+      previous.valid!==isValid(index))return false;
   }
   return position===checkpoint.prefix.length;
 }
@@ -559,14 +559,15 @@ function restoreStateCheckpoint(checkpoint){
     pendingMergeTargets:new Set(checkpoint.pendingMergeTargets||[])
   };
 }
-export function deriveState(memory,chat) {
+export function deriveState(memory,chat,validFloors=null) {
+  const isValid=validFloors?index=>validFloors.has(index):index=>leafValid(memory,chat,index);
   const floors=Object.keys(memory.leaves||{}).map(Number).filter(Number.isSafeInteger).sort((a,b)=>a-b);
   const aliasKey=hashText(JSON.stringify(memory.entityAliases||{}));
   const cached=Array.isArray(chat)?stateCheckpointCache.get(chat):null;
   const previous=cached?.aliasKey===aliasKey?cached.checkpoints||[]:[];
   let checkpoint=null;
   for(let i=previous.length-1;i>=0;i--){
-    if(checkpointMatches(previous[i],memory,chat,floors,aliasKey)){checkpoint=previous[i];break;}
+    if(checkpointMatches(previous[i],memory,isValid,floors,aliasKey)){checkpoint=previous[i];break;}
   }
   // A historical prefix read must not evict the newer chat's valid cache.
   const maxFloor=floors.at(-1)??-1;
@@ -584,7 +585,7 @@ export function deriveState(memory,chat) {
   for(const i of floors){
     if(checkpoint&&i<=checkpoint.throughFloor)continue;
     const entry=memory.leaves[i];
-    if(!entry || !leafValid(memory,chat,i))continue;
+    if(!entry || !isValid(i))continue;
     timeline.push(entry);
     let floorText;
     const evidenceFor=quote=>!quote?'missing':(floorText??=[String(chat?.[i]?.mes||''),
@@ -703,7 +704,7 @@ export function deriveState(memory,chat) {
     const lastIndex=timeline.at(-1)?.sourceIndex;
     if(Number.isSafeInteger(lastIndex)){
       checkpoints=checkpoints.filter(x=>x.throughFloor!==lastIndex);
-      checkpoints.push(makeStateCheckpoint(memory,chat,floors,lastIndex,validCount,aliasKey,
+      checkpoints.push(makeStateCheckpoint(memory,isValid,floors,lastIndex,validCount,aliasKey,
         {sections,archived,ambiguities,byId,knownAliases,timeline,pendingMergeTargets}));
     }
   }
@@ -1026,7 +1027,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const coldTitle='【其余档案名录（只有名称，不代表当前状态）】';
   const coldOverhead=coldTitle.length+1+(result.length?2:0);
   let coldRoom=Math.max(0,Math.min(remaining,Math.floor(capacity*.12),1000)-coldOverhead);
-  const cold=[],eligible=new Set();
+  const cold=[],eligible=new Set(),listedEntities=new Set();
   for(const {kind,label,entries} of groups){
     const names=new Set(),row=[];
     for(const entry of entries.slice().reverse()){
@@ -1038,7 +1039,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
       const token=JSON.stringify(name);
       const cost=token.length+(row.length?1:label.length+2);
       if(row.length>=12||cost>coldRoom)continue;
-      coldRoom-=cost;row.push(token);
+      coldRoom-=cost;row.push(token);if(diagnostics)listedEntities.add(key);
     }
     if(row.length)cold.push({text:label+'：'+row.join('、'),count:row.length});
   }
@@ -1054,6 +1055,8 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     diagnostics.budgetTokens=Math.floor(budget/3);
     diagnostics.usedTokens=Math.ceil(text.length/3);
     diagnostics.sections=breakdown;
+    diagnostics.entities={details:sentEntities.size,names:listedEntities.size,
+      unsent:currentEntities.size-sentEntities.size-listedEntities.size};
   }
   return text;
 }
@@ -1065,10 +1068,11 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
  */
 export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=[],historyHits=[],countTokens,diagnostics=null,personaName=''){
   const budgetTokens=Math.max(400,Math.min(18000,Number(settings.injection?.budget)||16000));
-  let maxChars=budgetTokens*3,tokenizerUnavailable=false;
+  let maxChars=budgetTokens*3,tokenizerUnavailable=false,entityCount=0;
   for(let attempt=0;attempt<8;attempt++){
-    const usage={};
+    const usage=diagnostics?{}:null;
     const text=injectionText(memory,chat,settings,vectorHits,historyHits,usage,maxChars,personaName);
+    if(usage?.entities)entityCount=Object.values(usage.entities).reduce((sum,n)=>sum+n,0);
     // If ST cannot count tokens, conservatively budget two tokens per UTF-16
     // code unit. This is a safety fallback, not a statement about token accuracy.
     const measured=!text?{tokens:0,estimated:false}:
@@ -1087,7 +1091,7 @@ export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=
   }
   // Never inject a known over-budget prompt after repeated unsuccessful checks.
   if(diagnostics)Object.assign(diagnostics,{
-    budgetTokens,usedTokens:0,tokenEstimated:false,sections:[],
+    budgetTokens,usedTokens:0,tokenEstimated:false,sections:[],entities:{details:0,names:0,unsent:entityCount},
     tokenChecks:8,tokenAdjusted:true,tokenLimitFailed:true
   });
   return '';

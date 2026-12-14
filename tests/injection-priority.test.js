@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {freshMemory,defaultSettings,commitLeaf,normalizeDelta,messageFingerprint,
-  injectionText,injectionTextWithinBudget} from '../core.js';
+  injectionText,injectionTextWithinBudget,deriveState} from '../core.js';
 
 function historyState(){
   const chat=[],memory=freshMemory();
@@ -319,4 +319,30 @@ test('direct entity search recall uses canonical stale fields, not the raw index
   assert.match(out,/"记录时持有者":"主角"/);
   assert.doesNotMatch(out,/"owner"|"当前实体"/);
   assert.equal((out.match(/"name":"银戒指"/g)||[]).length,1);
+});
+
+test('preview accounts for distinct automatic records across detail, name and unsent without double-counting recall',()=>{
+  const chat=[];
+  let memory=freshMemory();
+  for(let i=0;i<60;i++){
+    const msg={is_user:false,mes:'得到档案'+i};
+    chat.push(msg);
+    memory=commitLeaf(memory,i,messageFingerprint(msg),normalizeDelta({
+      summary:'摘要'+i,items:[{name:'档案'+i,description:'细节'.repeat(200)}]
+    }));
+  }
+  const state=deriveState(memory,chat);
+  const last=state.items.at(-1);
+  const hit={key:'entity:items:'+last.entity_id,text:'cached'};
+  const cfg=defaultSettings();cfg.injection.budget=1200;
+  const report={};
+  const out=injectionText(memory,chat,cfg,[],[hit,hit],report);
+  assert.ok(report.entities.details>0);
+  assert.ok(report.entities.names>0);
+  assert.ok(report.entities.unsent>0);
+  assert.equal(Object.values(report.entities).reduce((s,n)=>s+n,0),60);
+  assert.equal(report.entities.details,out.match(/"name":"档案\d+"/g)?.length);
+  cfg.injection.inventory=false;
+  injectionText(memory,chat,cfg,[],[hit,hit],report);
+  assert.deepEqual(report.entities,{details:0,names:0,unsent:0});
 });
