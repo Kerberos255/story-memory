@@ -86,6 +86,17 @@ export function makeBody(channel,messages) {
   // local body fields, which would bypass ST's actual parameter exclusion logic.
   return body;
 }
+const capacityCodes=new Set(['context_length_exceeded','context_window_exceeded']);
+const payloadTooLargeStatus=/^(?:413\s+)?(?:payload too large|request entity too large|content too large|request too large)$/i;
+function capacityProxyError(error){
+  if(capacityCodes.has(String(error?.code||'').toLowerCase()))
+    return new ApiFault('请求超出模型上下文',422,'context_length_exceeded');
+  // ST can discard the upstream status and body, preserving only its exact
+  // HTTP reason phrase. Do not match loosely or infer from generic 400 errors.
+  if(payloadTooLargeStatus.test(String(error?.message||'').trim()))
+    return new ApiFault('API 拒绝过大的请求（HTTP 413）',413,'request_too_large');
+  return null;
+}
 function pullText(data) {
   const value=data?.choices?.[0]?.message?.content??data?.choices?.[0]?.text??data?.content;
   if(typeof value==='string')return value;
@@ -101,6 +112,9 @@ export function mainApiError(error){
     .flat().find(value=>Number.isInteger(Number(value))&&Number(value)>=400&&Number(value)<600);
   const message=String(error?.message||'');
   const identified=Number(status||message.match(/(?:^|\b)(?:HTTP|statusCode|status)\s*[:=]?\s*([45]\d{2})\b/i)?.[1]);
+  const capacity=nested.map(capacityProxyError).find(Boolean);
+  if(capacity&&(!identified||[400,413,422].includes(identified)))return capacity;
+  if(identified===413)return new ApiFault('主 API 返回 HTTP 413',413,'request_too_large');
   if(Number.isInteger(identified)&&identified>=400&&identified<600){
     const temporary=[429,500,502,503,504].includes(identified);
     return new ApiFault(temporary?'主 API 暂时不可用':'主 API 请求失败（HTTP '+identified+'）',
@@ -179,15 +193,22 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
     const response=await fetch('/api/backends/chat-completions/generate',{
       method:'POST',headers:ctx.getRequestHeaders(),body:JSON.stringify(body),signal:controller.signal
     });
-    if(!response.ok)throw new ApiFault('副 API 返回 HTTP '+response.status,response.status,
-      response.status===413?'request_too_large':'upstream_http_'+response.status);
+    if(!response.ok){
+      if([400,422].includes(response.status)){
+        let payload;
+        try{payload=await response.json();}catch{}
+        const capacity=capacityProxyError(payload?.error);
+        if(capacity)throw capacity;
+      }
+      throw new ApiFault('副 API 返回 HTTP '+response.status,response.status,
+        response.status===413?'request_too_large':'upstream_http_'+response.status);
+    }
     readingBody=true;
     const json=await response.json().catch(()=>{throw new ApiFault('副 API 返回无效 JSON',502,'invalid_api_response');});
     // Some ST proxy paths wrap upstream 4xx in a 200 JSON error. Never retry unknown policy errors.
     if(json?.error){
-      const code=String(json.error.code||'');
-      if(['context_length_exceeded','context_window_exceeded'].includes(code))
-        throw new ApiFault('请求超出模型上下文',422,'context_length_exceeded');
+      const capacity=capacityProxyError(json.error);
+      if(capacity&&!json.quota_error)throw capacity;
       throw new ApiFault('副 API 返回错误',422,'upstream_rejected');
     }
     const content=pullText(json).trim();
