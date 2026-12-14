@@ -136,3 +136,23 @@ test('full entity names outweigh nearby generic Chinese ngrams without downranki
   const results=selectHistory(ctx,memory,'苍雷灵珠后来怎样了',[],2);
   assert.equal(results[0].key,'floor:1');
 });
+
+test('a generation uses one validation sweep and fresh edits invalidate summary and source',async()=>{
+  const {recallHistory}=await import('../retrieval-local.js');
+  const {ctx,memory}=fixture();
+  // Each AI swipe is read once during fingerprinting; count only the unrelated
+  // middle floor, which cannot contribute a quotation about the ring.
+  let reads=0;
+  Object.defineProperty(ctx.chat[3],'swipe_id',{get(){reads++;return 0;}});
+  const history=recallHistory(ctx,memory,'蓝宝石戒指',[],5,3);
+  assert.equal(reads,1);
+  assert.ok(history.some(x=>x.key==='source:1'));
+  assert.ok(!history.some(x=>x.key==='floor:1'));
+  ctx.chat[0].mes='收回刚才说的话，不再送任何东西。';
+  ctx.chat.splice(5,1);
+  const edited=recallHistory(ctx,memory,'蓝宝石戒指',[{key:'chapter:b'},{key:'floor:1'}],5,3);
+  assert.ok(!edited.some(x=>/^(source:1|floor:1|source:5|floor:5|chapter:[ab])$/.test(x.key)));
+  ctx.getCurrentChatId=()=> 'different-chat-no-memories';
+  ctx.chatMetadata={[META_KEY]:freshMemory()};
+  assert.deepEqual(recallHistory(ctx,ctx.chatMetadata[META_KEY],'戒指',[],5,3),[]);
+});

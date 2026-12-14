@@ -54,7 +54,7 @@ function entitySearchText(kind,entity){
     data.知情记录=entity.knowledge.map(x=>({事实:x.fact,态度:x.stance,来源:x.provenance}));
   return JSON.stringify(data).slice(0,6000);
 }
-function allDocs(memory,chat){
+function allDocs(memory,chat,floors){
   const next=new Map();
   for(const [id,leaf] of Object.entries(memory.leaves||{})){
     if(!leaf?.summary)continue;
@@ -66,7 +66,7 @@ function allDocs(memory,chat){
     if(!c?.id||!c.summary)continue;
     next.set(c.id,{key:c.id,summary:c.summary,searchText:content(c,'chapter'),kind:'chapter'});
   }
-  const state=deriveState(memory,chat||[]);
+  const state=deriveState(memory,chat||[],floors);
   for(const kind of Object.keys(ENTITY_LABELS)){
     for(const entity of state[kind]||[]){
       if(entity.manual||!entity.entity_id)continue;
@@ -88,22 +88,25 @@ function allDocs(memory,chat){
   }
   return next;
 }
-function validSourceSignature(memory,chat){
-  const valid=[];
+function collectValidFloors(memory,chat){
+  const valid=new Set();
   for(const key of Object.keys(memory.leaves||{})){
     const index=Number(key);
-    if(Number.isSafeInteger(index)&&leafValid(memory,chat,index))valid.push(index);
+    if(Number.isSafeInteger(index)&&leafValid(memory,chat,index))valid.add(index);
   }
-  valid.sort((a,b)=>a-b);
-  return valid.join(',');
+  return valid;
 }
-function reconcile(previous,memory,chat,chatSignature){
+function reconcile(previous,memory,chat,chatSignature,floors){
   const index=previous||{docs:new Map(),postings:new Map(),revision:-1,source:null};
   if(index.source===memory&&index.chatSignature===chatSignature)return index;
-  const fresh=allDocs(memory,chat);
+  const fresh=allDocs(memory,chat,floors);
   for(const [key,row] of index.docs){
     const next=fresh.get(key);
-    if(next&&next.searchText===row.searchText&&next.summary===row.summary)continue;
+    if(next&&next.searchText===row.searchText){
+      // Text-equivalent rows can still have different source floors and metadata.
+      index.docs.set(key,{...next,terms:row.terms});
+      continue;
+    }
     for(const term of row.terms){
       const posting=index.postings.get(term);posting?.delete(key);
       if(!posting?.size)index.postings.delete(term);
@@ -122,22 +125,29 @@ function reconcile(previous,memory,chat,chatSignature){
   index.revision=memory.revision;index.source=memory;index.chatSignature=chatSignature;
   return index;
 }
-export function searchIndex(ctx,memory){
-  const key=chatScopeKey(ctx),source=ctx?.chatMetadata?.[META_KEY]||memory,chat=ctx?.chat||[];
-  const signature=validSourceSignature(source,chat);
-  if(!key)return reconcile(null,source,chat,signature);
-  const existing=snapshots.get(key);
-  const updated=reconcile(existing,source,chat,signature);
+function indexed(ctx,source,chat,floors){
+  const key=chatScopeKey(ctx),signature=[...floors].sort((a,b)=>a-b).join(',');
+  if(!key)return reconcile(null,source,chat,signature,floors);
+  const updated=reconcile(snapshots.get(key),source,chat,signature,floors);
   snapshots.delete(key);snapshots.set(key,updated);
   while(snapshots.size>MAX_SCOPES)snapshots.delete(snapshots.keys().next().value);
   return updated;
 }
-function validKey(key,memory,chat,chapters,docs){
-  if(key.startsWith('floor:')){
-    const n=Number(key.slice(6));
-    return Number.isInteger(n)&&leafValid(memory,chat,n);
-  }
-  if(key.startsWith('entity:')||key.startsWith('manual:'))return Boolean(docs?.has(key));
+export function searchIndex(ctx,memory){
+  const source=ctx?.chatMetadata?.[META_KEY]||memory,chat=ctx?.chat||[];
+  return indexed(ctx,source,chat,collectValidFloors(source,chat));
+}
+// Shared only by synchronous steps in one lookup, never across an await
+// or between requests, so chat edits must pass a fresh validation.
+function historySnapshot(ctx,memory){
+  const chat=ctx?.chat||[],source=ctx?.chatMetadata?.[META_KEY]||memory;
+  const floors=collectValidFloors(memory,chat);
+  const idx=indexed(ctx,source,chat,source===memory?floors:collectValidFloors(source,chat));
+  return {idx,chat,floors,chapters:new Set(validChapters(memory,chat,floors).map(x=>x.id))};
+}
+function validKey(key,{floors,chapters,idx}){
+  if(key.startsWith('floor:'))return floors.has(Number(key.slice(6)));
+  if(key.startsWith('entity:')||key.startsWith('manual:'))return idx.docs.has(key);
   return chapters.has(key);
 }
 function rankWords(index,terms){
@@ -149,28 +159,30 @@ function rankWords(index,terms){
   }
   return scores;
 }
-export function lexicalSearch(ctx,memory,query,limit=18){
-  const terms=searchTerms(query);
-  if(!terms.length)return [];
-  const idx=searchIndex(ctx,memory),chat=ctx?.chat||[];
-  const chapters=new Set(validChapters(memory,chat).map(x=>x.id));
-  const scored=rankWords(idx,terms);
-  return [...scored].sort((a,b)=>b[1]-a[1])
-    .filter(([key])=>validKey(key,memory,chat,chapters,idx.docs))
+function rankLexical(snapshot,terms,limit){
+  const {idx}=snapshot;
+  return [...rankWords(idx,terms)].sort((a,b)=>b[1]-a[1])
+    .filter(([key])=>validKey(key,snapshot))
     .slice(0,Math.max(1,Math.min(40,limit)))
     .map(([key,score])=>({...idx.docs.get(key),score}));
+}
+export function lexicalSearch(ctx,memory,query,limit=18){
+  const terms=searchTerms(query);
+  return terms.length?rankLexical(historySnapshot(ctx,memory),terms,limit):[];
 }
 /** Combine lexical and semantic candidates without a second model request. */
 export function selectHistory(ctx,memory,query,semantic=[],limit=5){
   const terms=searchTerms(query);
-  // A semantic-only hit is still valid when a short or stop-word query has no lexical tokens.
   if(!terms.length&&!semantic.length)return [];
-  const idx=searchIndex(ctx,memory),lex=terms.length?lexicalSearch(ctx,memory,query,30):[];
-  const valid=new Set(validChapters(memory,ctx.chat||[]).map(x=>x.id));
+  return selectWithSnapshot(historySnapshot(ctx,memory),query,terms,semantic,limit);
+}
+function selectWithSnapshot(snapshot,query,terms,semantic,limit){
+  const {idx,chat}=snapshot;
+  const lex=terms.length?rankLexical(snapshot,terms,30):[];
   const merged=new Map();
   const include=(key,rank,source)=>{
     const row=idx.docs.get(key);
-    if(!row||!validKey(key,memory,ctx.chat||[],valid,idx.docs))return;
+    if(!row||!validKey(key,snapshot))return;
     const prev=merged.get(key)||{...row,rank:0,from:[]};
     prev.rank+=1/(12+rank)*(source==='keyword'?1.2:1);
     prev.from.push(source);merged.set(key,prev);
@@ -178,7 +190,7 @@ export function selectHistory(ctx,memory,query,semantic=[],limit=5){
   lex.forEach((r,i)=>include(r.key,i,'keyword'));
   semantic.forEach((r,i)=>include(r.key,i,'semantic'));
   const normalizedQuery=String(query||'').normalize('NFKC').toLowerCase();
-  const latest=ctx.chat?.length||1;
+  const latest=chat.length||1;
   for(const row of merged.values()){
     const matched=(row.names||[]).filter(name=>normalizedQuery.includes(name));
     // Prefer exact names (unique NPCs, objects, places) over shared Chinese bigrams.
@@ -227,9 +239,11 @@ function excerpt(text,terms,maxChars){
 export function sourceEvidence(ctx,memory,hit,query,maxFloors=3){
   const terms=searchTerms(query);
   if(!terms.length)return [];
-  const idx=searchIndex(ctx,memory),chat=ctx.chat||[];
-  const chapters=new Set(validChapters(memory,chat).map(x=>x.id));
-  if(!validKey(hit.key,memory,chat,chapters,idx.docs))return [];
+  return traceSource(historySnapshot(ctx,memory),memory,hit,terms,maxFloors);
+}
+function traceSource(snapshot,memory,hit,terms,maxFloors){
+  const {idx,chat,floors}=snapshot;
+  if(!validKey(hit.key,snapshot))return [];
   const doc=idx.docs.get(hit.key);
   // Entity facts can survive for thousands of floors. Prefer original floors
   // whose text matches the query, not only the most recent 48 updates.
@@ -241,7 +255,7 @@ export function sourceEvidence(ctx,memory,hit,query,maxFloors=3){
     doc?.kind==='manual'?[]:childFloor(hit.key,memory,idx,terms,maxFloors);
   const matches=[];
   for(const i of sources){
-    if(!leafValid(memory,chat,i))continue;
+    if(!floors.has(i))continue;
     const msg=chat[i];
     if(!msg||typeof msg.mes!=='string')continue;
     const user=floorUserMessages(chat,i).map(m=>String(m.mes||'')).join('\n');
@@ -255,10 +269,15 @@ export function sourceEvidence(ctx,memory,hit,query,maxFloors=3){
     .slice(0,Math.max(1,Math.min(5,maxFloors)));
 }
 export function historyEvidence(ctx,memory,hits,query,maxSources=3){
+  const terms=searchTerms(query);
+  if(!terms.length||!hits.length||maxSources<=0)return [];
+  return traceHistory(historySnapshot(ctx,memory),memory,hits,terms,maxSources);
+}
+function traceHistory(snapshot,memory,hits,terms,maxSources){
   const output=[],used=new Set();
   for(const hit of hits){
     if(output.length>=maxSources)break;
-    const candidates=sourceEvidence(ctx,memory,hit,query,maxSources);
+    const candidates=traceSource(snapshot,memory,hit,terms,maxSources);
     for(const source of candidates){
       if(output.length>=maxSources)break;
       if(used.has(source.index))continue;
@@ -268,12 +287,25 @@ export function historyEvidence(ctx,memory,hits,query,maxSources=3){
   }
   return output;
 }
+// Common read path for preview and generation (only generation supplies vectors).
+export function recallHistory(ctx,memory,query,semantic=[],maxHits=5,maxSources=3){
+  const terms=searchTerms(query);
+  if(!terms.length&&!semantic.length)return [];
+  const snapshot=historySnapshot(ctx,memory);
+  const hits=selectWithSnapshot(snapshot,query,terms,semantic,maxHits);
+  const limit=Math.max(0,Math.min(5,Number(maxSources)||0));
+  const sources=limit&&terms.length?traceHistory(snapshot,memory,hits,terms,limit):[];
+  const seen=new Set(sources.map(source=>source.key));
+  return [...sources,...hits.filter(row=>row.kind!=='floor'||!seen.has('source:'+row.sourceIndex))
+    .map(row=>({key:row.key,text:'['+
+      (row.kind==='floor'?'#'+row.sourceIndex:row.kind==='entity'?'当前实体':
+        row.kind==='manual'?'人工记忆':'历史摘要')+'] '+row.summary}))];
+}
 /** The manual source viewer preserves complete text and pages through all descendants. */
 export function sourcePreview(ctx,memory,key,limit=5,offset=0){
-  const chat=ctx?.chat||[];
-  const chapters=new Set(validChapters(memory,chat).map(x=>x.id));
-  if(!validKey(key,memory,chat,chapters,searchIndex(ctx,memory).docs))return [];
   if(key.startsWith('entity:')||key.startsWith('manual:'))return [];
+  const snapshot=historySnapshot(ctx,memory),{chat,floors}=snapshot;
+  if(!validKey(key,snapshot))return [];
   const chapterById=new Map((memory.chapters||[]).map(c=>[c.id,c]));
   const pageSize=Math.max(1,Math.min(20,Math.trunc(Number(limit)||5)));
   const skip=Math.max(0,Math.trunc(Number(offset)||0));
@@ -285,7 +317,7 @@ export function sourcePreview(ctx,memory,key,limit=5,offset=0){
     visited.add(id);
     if(id.startsWith('floor:')){
       const index=Number(id.slice(6));
-      if(!Number.isInteger(index)||!leafValid(memory,chat,index))continue;
+      if(!floors.has(index))continue;
       if(matched++<skip)continue;
       rows.push({index,
         text:[...floorUserMessages(chat,index).map(m=>'用户：'+String(m.mes||'')),

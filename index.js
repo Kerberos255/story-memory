@@ -6,7 +6,7 @@ import {listSummaryModels} from './api.js';
 import {recall} from './vector-local.js';
 import {recallWithDeadline} from './recall-deadline.js';
 import {VectorIndexScheduler} from './vector-index-scheduler.js';
-import {selectHistory,historyEvidence,sourcePreview} from './retrieval-local.js';
+import {recallHistory,sourcePreview} from './retrieval-local.js';
 import {mountUI} from './ui.js';
 import {SummaryFailureNotifier,actionableSummaryFailures} from './notifications.js';
 import {refreshAfterInstallOrUpdate} from './lifecycle.js';
@@ -83,13 +83,14 @@ function inject(preserveCurrent=false){
 }
 async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent){
   if(!ctx?.setExtensionPrompt||!isCurrent())return false;
+  const usage={};
   const text=await injectionTextWithinBudget(
-    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),null,ctx.name1);
+    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1);
   if(!isCurrent())return false;
   ctx.setExtensionPrompt('story_memory_injection_v1',text,1,10000,false,0,null);
   lastInjection={chatKey:chatScopeKey(ctx),text,at:Date.now()};
   installedInjectionScope=ctx.chatMetadata;
-  lastGenerationInjection=lastInjection;
+  lastGenerationInjection={...lastInjection,usage};
   return true;
 }
 function scheduleVectorWhenChanged(force=false){
@@ -256,14 +257,8 @@ async function generateInterceptor(_chat,_contextSize,_abort,type){
     let history=[];
     if(cfg.retrieval?.enabled!==false){
       try{
-        const found=selectHistory(current,activeMemory,query,vectors,cfg.retrieval.maxHits);
-        const limit=Math.max(0,Math.min(5,Number(cfg.retrieval?.maxSources??3)));
-        const sources=limit?historyEvidence(current,activeMemory,found,query,limit):[];
-        history=[...sources,...found.filter(row=>row.kind!=='floor'||
-          !sources.some(s=>s.key==='source:'+row.sourceIndex))
-          .map(row=>({key:row.key,text:'['+
-            (row.kind==='floor'?'#'+row.sourceIndex:row.kind==='entity'?'当前实体':
-              row.kind==='manual'?'人工记忆':'历史摘要')+'] '+row.summary}))];
+        history=recallHistory(current,activeMemory,query,vectors,
+          cfg.retrieval.maxHits,cfg.retrieval.maxSources??3);
       }catch{/* Damaged indexes must not affect roleplay. */}
     }
     installed=await injectForGeneration(current,cfg,cfg.retrieval?.enabled!==false?[]:vectors,history,activeMemory,isCurrent);
@@ -323,10 +318,8 @@ function init(){
     previewHistory:(ctx,memory,previewCfg)=>{
       const settings=previewCfg||getSettings();
       const query=[...(ctx.chat||[])].reverse().find(x=>x?.is_user&&!x?.is_system)?.mes||'';
-      const hits=selectHistory(ctx,memory,query,[],settings.retrieval?.maxHits||5);
-      const sourceLimit=Math.max(0,Math.min(5,Number(settings.retrieval?.maxSources??3)));
-      return [...(sourceLimit?historyEvidence(ctx,memory,hits,query,sourceLimit):[]),
-        ...hits.map(x=>({key:x.key,text:'[历史] '+x.summary}))];
+      return recallHistory(ctx,memory,query,[],settings.retrieval?.maxHits||5,
+        settings.retrieval?.maxSources??3);
     },
     sourcePreview:(ctx,memory,key,limit,offset)=>sourcePreview(ctx,memory,key,limit,offset)});
   failureNotifier=new SummaryFailureNotifier(()=>ui?.showFailures?.());
