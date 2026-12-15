@@ -251,7 +251,7 @@ async function onGeneration(key,scope){
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  archiveTool.filterPrompt(_chat,String(type||'').toLowerCase());
+  archiveTool.filterPrompt(_chat,String(type||'normal').toLowerCase());
   if(hostStopping||String(type||'').toLowerCase()==='quiet')return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
@@ -397,7 +397,7 @@ function init(){
   if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,()=>{archiveTool.clear();releaseGenerationInjection();});
   if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,async(type,_options,dryRun)=>{
     if(dryRun||hostStopping||String(type||'').toLowerCase()==='quiet')return;
-    archiveTool.begin(String(type||'').toLowerCase());
+    archiveTool.begin(String(type||'normal').toLowerCase());
     releaseGenerationInjection();
     // Await recovery before the host filters hidden messages out of the prompt.
     await queue.protectOriginals(getContext()).catch(()=>{});
