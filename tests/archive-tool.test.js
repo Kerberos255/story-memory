@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ARCHIVE_TOOL as tool,createArchiveTool,lookupArchive} from '../archive-tool.js';
+import {ARCHIVE_TOOL as tool,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
 import {META_KEY,commitLeaf,defaultSettings,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
 
 const cfg=defaultSettings();
@@ -28,7 +28,7 @@ test('only current host chain gets new tool results; source metadata and other t
   assert.equal(definition.shouldRegister(),false);
   settings.retrieval.modelLookup=true;controller.begin('normal');
   assert.equal(definition.shouldRegister(),true);
-  assert.equal(JSON.parse(definition.action({name:'铜钥匙'})).结果.最近确认持有者.值,'阿乙');
+  assert.equal(JSON.parse(definition.action({queries:[{name:'铜钥匙'}]})).结果[0].结果.最近确认持有者.值,'阿乙');
   assert.equal(definition.shouldRegister(),false);
   const inv=[{name:tool},{name:'another'}],old={is_system:true,extra:{tool_invocations:[{name:tool}]}};
   const prompt=[old,{is_system:true,extra:{tool_invocations:inv}}];
@@ -37,7 +37,7 @@ test('only current host chain gets new tool results; source metadata and other t
   controller.begin('swipe');controller.filterPrompt(prompt,'swipe');
   assert.deepEqual(prompt[0].extra.tool_invocations,[{name:'another'}]);
   assert.equal(inv.length,2);assert.equal(old.extra.tool_invocations.length,1);
-  context.chatMetadata={};assert.match(definition.action({name:'铜钥匙'}),/无法查档/);
+  context.chatMetadata={};assert.match(definition.action({queries:[{name:'铜钥匙'}]}),/无法查档/);
 });
 test('chat lookup receipts do not become floors or sever the paired user prompt',()=>{
   const user={is_user:true,mes:'钥匙呢？'},receipt={is_system:true,mes:'工具回执',extra:{tool_invocations:[{name:tool}]}},reply={mes:'在她包里。'};
@@ -45,4 +45,37 @@ test('chat lookup receipts do not become floors or sever the paired user prompt'
   assert.deepEqual(floorUserMessages(chat,2),[user]);
   assert.deepEqual(pendingFloors(freshMemory(),chat),[2]);
   assert.equal(userFingerprint(chat,2),userFingerprint([user,reply],1));
+});
+
+test('batch accepts fewer than the maximum, caps oversized requests and deduplicates exact names',()=>{
+  const {chat,memory}=fixture();
+  const a={name:'铜钥匙',kind:'items'},b={name:'灯塔',kind:'scenes'};
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[a]).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[a,a,b]).结果.length,2);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,Array(5).fill(a)).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,Array(6).fill(a)).单次最多,5);
+  const custom=memorySettings({retrieval:{maxQueries:2,maxCalls:3}});
+  assert.equal(lookupArchiveBatch(memory,chat,custom,[a,b]).结果.length,2);
+  assert.equal(lookupArchiveBatch(memory,chat,custom,[a,b,a]).单次最多,2);
+  assert.equal(memorySettings({retrieval:{maxQueries:500,maxCalls:0}}).retrieval.maxQueries,5);
+  assert.equal(memorySettings({retrieval:{maxQueries:500,maxCalls:0}}).retrieval.maxCalls,1);
+});
+
+test('call limit and schema update with settings and reset at reply boundary',()=>{
+  const {chat,memory}=fixture(),opts=memorySettings({retrieval:{modelLookup:true,maxQueries:3,maxCalls:2}});
+  let tool;
+  const context={chatMetadata:{[META_KEY]:memory},chat,getCurrentChatId:()=> 'a',isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool:def=>tool=def};
+  const controller=createArchiveTool(()=>context,()=>opts,()=>false);
+  controller.register(context);controller.begin('normal');
+  const input={queries:[{name:'铜钥匙'}]};
+  assert.equal(tool.parameters.properties.queries.maxItems,3);
+  assert.ok(tool.shouldRegister());
+  assert.ok(JSON.parse(tool.action(input)).结果);
+  controller.begin('normal');assert.ok(tool.shouldRegister());
+  assert.ok(JSON.parse(tool.action(input)).结果);
+  assert.equal(tool.shouldRegister(),false);
+  assert.match(tool.action(input),/上限/);
+  controller.clear();controller.begin('normal');assert.ok(tool.shouldRegister());
+  opts.retrieval.maxQueries=7;controller.register(context);
+  assert.equal(tool.parameters.properties.queries.maxItems,7);
 });

@@ -13,13 +13,25 @@ export function summaryTimeoutSeconds(channel){
 
 export const DEFAULT_SUMMARY_DELAY=1;
 
+export const ARCHIVE_LOOKUP_LIMITS=Object.freeze({
+  maxQueries:Object.freeze({min:1,max:10,defaultValue:5}),
+  maxCalls:Object.freeze({min:1,max:3,defaultValue:1}),
+});
+
+export function archiveLookupLimits(retrieval){
+  return Object.fromEntries(Object.entries(ARCHIVE_LOOKUP_LIMITS).map(([name,{min,max,defaultValue}])=>{
+    const value=retrieval?.[name];
+    return [name,Number.isSafeInteger(value)&&value>=min&&value<=max?value:defaultValue];
+  }));
+}
+
 export function defaultSettings() {
   return {
     enabled: true, autoSummary: false, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
     summary: {keepRecent:3,autoHide:false,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
-    retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false},
+    retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false,...archiveLookupLimits()},
     prompts: {summary:'',summaryFull:'',chapter:'',resummary2:'',overview:''},
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
   };
@@ -32,6 +44,7 @@ export function memorySettings(raw){
     summary:{...base.summary,autoHide:true,...raw.summary}};
   for(const key of ['api','extraction','injection','vector','retrieval','prompts'])
     merged[key]={...base[key],...raw[key]};
+  Object.assign(merged.retrieval,archiveLookupLimits(merged.retrieval));
   merged.api.timeoutSeconds=summaryTimeoutSeconds(raw.api);
   delete merged.api.timeout;
   delete merged.injection.retrieval;

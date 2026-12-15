@@ -612,7 +612,7 @@ test('history search settings are simple, editable and retain defaults',()=>with
   walk(hits).find(x=>x.tag==='input').value='7';
   walk(sources).find(x=>x.tag==='input').value='0';
   find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
-  assert.deepEqual(saved.retrieval,{enabled:false,modelLookup:false,maxHits:7,maxSources:0});
+  assert.deepEqual(saved.retrieval,{enabled:false,modelLookup:false,maxQueries:5,maxCalls:1,maxHits:7,maxSources:0});
   const visible=walk(dialog).map(x=>String(x.textContent||'')).join('\n');
   assert.doesNotMatch(visible,/保留现有.*分层规则|内部实现|内部说明|代码实现|本地开发版|使用同一次检查结果|逐级融合旧摘要，保留原始记忆/);
 }));
@@ -723,7 +723,7 @@ test('memory retrieval keeps old saved retrieval and vector settings independent
  find(history,x=>x.tag==='input').checked=true;
  find(semantic,x=>x.tag==='input').checked=false;
  find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
- assert.deepEqual(saved.retrieval,{enabled:true,modelLookup:false,maxHits:7,maxSources:2});
+ assert.deepEqual(saved.retrieval,{enabled:true,modelLookup:false,maxQueries:5,maxCalls:1,maxHits:7,maxSources:2});
  assert.equal(saved.vector.enabled,false);
  assert.equal(saved.vector.model,'custom-embedding-model');
  assert.equal(saved.vector.key,'synthetic-vector-key');

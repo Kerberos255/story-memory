@@ -51,6 +51,7 @@ function saveSettings(next){
   const ctx=getContext();if(!ctx?.extensionSettings)throw Error('SillyTavern 设置未就绪');
   const stopping=getSettings().enabled&&next.enabled===false;
   settings=structuredClone(next);
+  archiveTool.register(ctx);
   delete settings.injection.retrieval;
   delete settings.injection.vector;
   ctx.extensionSettings[SETTINGS_KEY]=settings;ctx.saveSettingsDebounced?.();

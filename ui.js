@@ -1,5 +1,5 @@
 import {chatScopeKey} from './chat-scope.js';
-import {DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,storyLocationState,isClosedPlanStatus,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,storyLocationState,isClosedPlanStatus,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -1397,7 +1397,21 @@ export function mountUI(api){
     lookupHeading.append(el('strong','','模型查档'),
       el('small','','模型需要时查询当前聊天档案。需酒馆和主模型支持工具调用，无需向量 API。'));
     const modelLookup=switchRow('允许模型查档',cfg.retrieval?.modelLookup===true);
-    lookupSection.append(lookupHeading,modelLookup.wrapper);
+    const lookupLimits=archiveLookupLimits(cfg.retrieval);
+    const lookupQueries=field('单次最多查询项数',lookupLimits.maxQueries,'number');
+    const lookupCalls=field('每条回复最多调用次数',lookupLimits.maxCalls,'number');
+    for(const [control,key] of [[lookupQueries,'maxQueries'],[lookupCalls,'maxCalls']]){
+      control.input.min=String(ARCHIVE_LOOKUP_LIMITS[key].min);
+      control.input.max=String(ARCHIVE_LOOKUP_LIMITS[key].max);
+      control.input.step='1';
+    }
+    const lookupControls=grid(lookupQueries.wrapper,lookupCalls.wrapper);
+    const updateLookupControls=()=>{
+      lookupControls.hidden=!modelLookup.input.checked;
+      lookupQueries.input.disabled=lookupCalls.input.disabled=lookupControls.hidden;
+    };
+    modelLookup.input.addEventListener('change',updateLookupControls);updateLookupControls();
+    lookupSection.append(lookupHeading,modelLookup.wrapper,lookupControls);
     box.append(accordion('retrieval','记忆检索','找回与当前剧情相关的旧信息',[
       historySection,semanticSection,lookupSection
     ]));
@@ -1490,6 +1504,8 @@ export function mountUI(api){
         delete next.injection.retrieval;
         delete next.injection.vector;
         next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:modelLookup.input.checked,
+          maxQueries:modelLookup.input.checked?settingNumber(lookupQueries.input,'单次最多查询项数',ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max):lookupLimits.maxQueries,
+          maxCalls:modelLookup.input.checked?settingNumber(lookupCalls.input,'每条回复最多调用次数',ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max):lookupLimits.maxCalls,
           maxHits:retrievalEnabled.input.checked||String(recallCount.input.value)!==String(cfg.retrieval.maxHits)
             ?settingNumber(recallCount.input,'最多参考记忆',1,10):cfg.retrieval.maxHits,
           maxSources:retrievalEnabled.input.checked||String(sourceCount.input.value)!==String(cfg.retrieval.maxSources)
