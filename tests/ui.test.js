@@ -380,8 +380,8 @@ test('compact compression strip edits three independent thresholds and retained 
  assert.ok(keep);
  const keepInput=walk(keep).find(x=>x.tag==='input');
  assert.ok(keepInput);keepInput.value='4';
- assert.ok(walk(keep).some(x=>x.textContent==='保留最近 L0 摘要'));
- assert.ok(walk(keep).some(x=>String(x.textContent||'').includes('与延迟生成 L0 无关')));
+ assert.ok(walk(keep).some(x=>x.textContent==='暂不合并的楼层摘要'));
+ assert.ok(walk(keep).some(x=>String(x.textContent||'').includes('暂不并入章节回顾')));
  const retry=find(dialog,x=>x.className==='sm-summary-retry');
  assert.ok(retry,'a single retry control does not need an advanced drawer');
  assert.equal(find(dialog,x=>x.className==='sm-summary-advanced'),undefined);
@@ -927,8 +927,17 @@ test('summary limits use distinct names and auto summary has a real toggle inste
   view.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
-  const labels=walk(dialog).filter(x=>x.tag==='label');
-  const fieldByName=name=>labels.find(x=>walk(x).some(y=>y.className==='sm-field-label'&&y.textContent===name));
+  const fields=walk(dialog).filter(x=>x.className==='sm-field');
+  const fieldByName=name=>fields.find(x=>x.children.some(y=>y.className==='sm-field-label'&&y.textContent===name));
+  for(const name of ['记忆长度上限（约 Tokens）','输出上限（可选）','等待时间（秒）','Think 等级']){
+    const row=fieldByName(name);
+    const control=row.children.find(x=>x.tag==='input'||x.tag==='select');
+    const description=row.children.find(x=>x.tag==='small');
+    assert.equal(row.tag,'div','caption and help must not activate the control');
+    assert.equal(control.attrs['aria-label'],name);
+    assert.ok(description.id);
+    assert.equal(control.attrs['aria-describedby'],description.id);
+  }
   const out=fieldByName('输出上限（可选）');
   assert.ok(out);
   assert.equal(Boolean(out.hidden),false,'the active output cap stays visible when following main API');
@@ -1104,7 +1113,7 @@ test('standalone API tuning keeps Think and timeout together, validates seconds,
   assert.ok(tuning);
   assert.deepEqual(tuning.children.map(field=>walk(field).find(x=>x.className==='sm-field-label').textContent),
     ['温度','Think 等级','输出上限（可选）','等待时间（秒）']);
-  const think=walk(tuning).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='Think 等级'));
+  const think=tuning.children.find(x=>x.className==='sm-field'&&x.children.some(y=>y.textContent==='Think 等级'));
   assert.ok(think);
   const select=find(think,x=>x.tag==='select');
   assert.ok(select);
@@ -1171,10 +1180,10 @@ test('injection viewer distinguishes simulated content from last generation subm
   const overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
   const text=find(overlay,x=>x.tag==='textarea');
   assert.ok(!text.value.includes('实际提交'));
-  const toggle=find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆');
+  const toggle=find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮发送记录');
   assert.ok(toggle);toggle.fire('click');
   assert.equal(text.value,'【实际提交】\n过去的剧情摘要');
-  assert.ok(walk(overlay).some(x=>x.className==='sm-preview-counter'&&x.textContent.includes('上轮提交给酒馆的记忆')));
+  assert.ok(walk(overlay).some(x=>x.className==='sm-preview-counter'&&x.textContent.includes('正在计算记忆长度')));
   toggle.fire('click');
   assert.ok(!text.value.includes('实际提交'));
 }));
@@ -1318,8 +1327,8 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
   }
   selectPage('计划');
   const planCard=walk(dialog).find(x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent==='找回钥匙'));
-  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='进行中与伏笔'));
-  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='已完成／已结束'));
+  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='未记录结局'));
+  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='已结束'));
   assert.ok(find(planCard,x=>x.className?.includes('sm-collection-secondary')&&x.textContent==='上午 · 广场'));
   const status=find(planCard,x=>x.className?.startsWith('sm-record-status'));
   assert.equal(status?.textContent,'已完成');
@@ -1357,10 +1366,10 @@ test('settings show consistent concise Chinese labels and readable preview namin
   preview.fire('click');
   const modal=find(dialog,x=>x.className==='sm-record-modal sm-preview-modal sm-injection-modal');
   assert.ok(modal);
-  assert.ok(walk(modal).some(x=>x.className==='sm-record-modal-title'&&x.textContent==='发送预览'));
+  assert.ok(walk(modal).some(x=>x.className==='sm-record-modal-title'&&x.textContent==='记忆发送预览'));
   assert.ok(walk(modal).some(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容'));
-  assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('按当前设置模拟')));
-  assert.deepEqual(walk(modal).filter(x=>x.className==='sm-injection-metric').map(x=>x.children[1].textContent),['发送档案详情','只发送档案名称','不发送']);
+  assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('当前设置预览')));
+  assert.deepEqual(walk(modal).filter(x=>x.className==='sm-injection-metric').map(x=>x.children[1].textContent),['带详情','仅带名称','未带入']);
   assert.match(readFileSync(new URL('../style.css',import.meta.url),'utf8'),/\.sm-preview-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-accordion-head\{display:flex;align-items:center;justify-content:space-between;gap:12px/);
@@ -1426,7 +1435,7 @@ test('Token counters use native tokenizer and Unicode characters correctly',()=>
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   await new Promise(resolve=>setImmediate(resolve));
   const stats=find(dialog,x=>x.className==='sm-preview-counter');
-  assert.match(stats.textContent,/^37 \/ /);
+  assert.match(stats.textContent,/^记忆用量：37 \/ /);
   assert.equal(walk(dialog).filter(x=>x.className==='sm-preview-stat').length,0);
   const area=walk(dialog).find(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容');
   const {characterCount}=await import('../text-stats.js');
@@ -1848,6 +1857,34 @@ test('timeline query updates only its list after debounce; search and clear butt
   assert.equal(find(dialog,x=>x.className==='sm-record-list is-timeline')?.children.length,1);
 }));
 
+test('unfinished plans keep their recorded status and characters with no presence have no review label',()=>withUI(body=>{
+  const chat=[{is_user:false,swipe_id:0,mes:'甲在大厅，乙的位置是书房，出行暂停，撤离已取消。'},
+    {is_user:false,swipe_id:0,mes:'下一幕尚未整理。'}];
+  const ctx={chat,getCurrentChatId:()=> 'entity-history-display'};
+  const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
+    summary:'已有档案',
+    characters:[{op:'add',name:'甲',presence:'present',location:'大厅'},{op:'add',name:'乙',location:'书房'}],
+    plans:[{op:'add',name:'出行',status:'暂停'},{op:'add',name:'撤离',status:'已取消'}]
+  }));
+  const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
+    queue:{busy:false,enqueueMissing(){}}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  const nav=name=>find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent===name)).fire('click');
+  const card=name=>find(dialog,x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent===name));
+  nav('角色');
+  assert.equal(walk(dialog).filter(x=>x.className==='sm-record-list').length,1);
+  assert.equal(find(dialog,x=>x.tag==='h3'&&x.textContent==='未确认'),undefined);
+  assert.ok(find(card('甲'),x=>x.textContent==='记录在场'));
+  assert.ok(find(card('乙'),x=>x.textContent==='书房'));
+  assert.equal(find(card('乙'),x=>x.className?.includes('sm-meta-chip')&&/在场/.test(x.textContent)),undefined);
+  nav('计划');
+  assert.ok(find(dialog,x=>x.tag==='h3'&&x.textContent==='未记录结局'));
+  assert.ok(find(dialog,x=>x.tag==='h3'&&x.textContent==='已结束'));
+  assert.equal(find(dialog,x=>x.tag==='h3'&&x.textContent.includes('待核对')),undefined);
+  assert.equal(find(card('出行'),x=>x.className?.startsWith('sm-record-status')).textContent,'暂停');
+  assert.equal(find(card('撤离'),x=>x.className?.startsWith('sm-record-status')).textContent,'已取消');
+}));
+
 test('switching entity tabs retains unsaved corrections and saves through the real callback',()=>withUI(body=>{
   const chat=[{is_user:false,swipe_id:0,mes:'守门人守护城堡'}];
   let memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
@@ -1907,7 +1944,7 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
-  assert.ok(find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆'));
+  assert.ok(find(overlay,x=>x.tag==='button'&&x.textContent==='查看上轮发送记录'));
   assert.ok(find(overlay,x=>x.tag==='summary'&&walk(x).some(y=>y.textContent.includes('按类别查看'))));
   const previewFoot=find(overlay,x=>x.className==='sm-record-modal-footer');
   const previewClose=find(overlay,x=>x.className==='sm-record-modal-close');
@@ -1916,8 +1953,8 @@ test('source modal keyboard loop skips hidden load-more button and preview inclu
     node.focus=()=>{focusName=node.textContent||node.className;};
   overlay.fire('keydown',{key:'Tab',target:previewClose,shiftKey:true,preventDefault(){prevented++;}});
   assert.equal(focusName,'关闭');
-  find(previewFoot,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
-  assert.ok(find(previewFoot,x=>x.tag==='button'&&x.textContent==='返回模拟预览'));
+  find(previewFoot,x=>x.tag==='button'&&x.textContent==='查看上轮发送记录').fire('click');
+  assert.ok(find(previewFoot,x=>x.tag==='button'&&x.textContent==='返回当前设置预览'));
 }));
 
 test('all disclosure arrows use one SVG shape, including pending groups and archived history',()=>withUI(body=>{
@@ -2031,9 +2068,9 @@ test('sending preview uses a compact scrollable reader without resizing or trunc
   assert.equal(area.parent.className,'sm-injection-raw');
   assert.equal(area.parent.parent,content);
   assert.equal(area.parent.open,false);
-  find(footer,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
+  find(footer,x=>x.tag==='button'&&x.textContent==='查看上轮发送记录').fire('click');
   assert.equal(area.value,longText,'last-sent text is shown in full, not sliced');
-  assert.ok(find(footer,x=>x.tag==='button'&&x.textContent==='返回模拟预览'));
+  assert.ok(find(footer,x=>x.tag==='button'&&x.textContent==='返回当前设置预览'));
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-injection-raw>\.sm-textarea\{[\s\S]*?max-height:min\(280px,42dvh\)/);
   assert.match(css,/\.sm-injection-raw>\.sm-textarea\{[\s\S]*?resize:none/);
@@ -2151,13 +2188,13 @@ test('unsaved disabled setting makes simulated preview empty and does not call r
   const row=find(dialog,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用剧情记忆'));
   find(row,x=>x.tag==='input').checked=false;
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
-  assert.match(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,/剧情记忆停用/);
+  assert.match(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,/剧情记忆已停用/);
   assert.match(walk(dialog).map(x=>x.textContent).join(' '),/停用尚未保存/);
   const close=find(dialog,x=>x.className==='sm-record-modal-close');close.fire('click');
   cfg.enabled=false;
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   const overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
-  assert.match(walk(overlay).map(x=>x.textContent).join(' '),/已停用剧情记忆/);
+  assert.match(walk(overlay).map(x=>x.textContent).join(' '),/剧情记忆已停用/);
   assert.doesNotMatch(walk(overlay).map(x=>x.textContent).join(' '),/未保存/);
   assert.equal(calls,0);
 }));
@@ -2184,6 +2221,7 @@ test('manual retries move to the live list in queue order, without blocking othe
   const chat=Array.from({length:4},(_,i)=>({is_user:false,mes:'虚构剧情 '+i,swipe_id:0}));
   let memory=freshMemory();
   const config=defaultSettings(),state={expanded:'cooldown',all:true,limit:40};
+  config.summary.delayFloors=0;
   const task=(i,status)=>({status,code:'timeout',nextRetryAt:Date.now()+60000,
     fingerprint:messageFingerprint(chat[i]),userFingerprint:userFingerprint(chat,i)});
   for(let i=0;i<chat.length;i++)memory.tasks[i]=task(i,i===0?'running':'cooldown');
@@ -2199,14 +2237,14 @@ test('manual retries move to the live list in queue order, without blocking othe
   let view=panel();
   assert.deepEqual(rows(group(view,'正在整理')),['#0 · 正在处理','#2 · 已排队']);
   const cooldown=group(view,'等待自动重试');
-  assert.deepEqual(rows(cooldown),['#1 · 等待恢复','#3 · 等待恢复']);
+  assert.deepEqual(rows(cooldown),['#1 · 等待重试','#3 · 等待重试']);
   assert.ok(button(view,'#2 · 已排队').disabled);
   assert.ok(button(view,'#0 · 正在整理').disabled);
-  const retry=button(cooldown,'立即重试');assert.equal(retry.disabled,false);retry.fire('click');
+  const retry=button(cooldown,'重试');assert.equal(retry.disabled,false);retry.fire('click');
   assert.deepEqual(calls,[1]);
   view=panel();
   assert.deepEqual(rows(group(view,'正在整理')),['#0 · 正在处理','#2 · 已排队','#1 · 已排队']);
-  assert.deepEqual(rows(group(view,'等待自动重试')),['#3 · 等待恢复']);
+  assert.deepEqual(rows(group(view,'等待自动重试')),['#3 · 等待重试']);
   assert.equal(state.expanded,'cooldown');
 
   memory=commitLeaf(memory,0,messageFingerprint(chat[0]),normalizeDelta({summary:'完成'}));
@@ -2354,11 +2392,11 @@ test('switching chat clears the open old preview and does not show its snapshot 
  view.open();const dialog=body.children[0].shadow.children[1],btn=s=>find(dialog,x=>x.tag==='button'&&x.textContent===s);
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
  btn('预览发送内容').fire('click');
- assert.ok(btn('查看上轮提交给酒馆的记忆'));
+ assert.ok(btn('查看上轮发送记录'));
  ctx.characterId=1;view.resetChatView();
  assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
  btn('预览发送内容').fire('click');
- assert.equal(btn('查看上轮提交给酒馆的记忆'),undefined);
+ assert.equal(btn('查看上轮发送记录'),undefined);
 }));
 
 test('scene badges distinguish confirmed location from the last known place on unprocessed dialogue',()=>withUI(body=>{
@@ -2465,14 +2503,47 @@ test('collapsed send preview uses reader-facing labels but keeps model-facing ca
  view.open();const dialog=body.children[0].shadow.children[1];
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
  find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
- find(dialog,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
+ find(dialog,x=>x.tag==='button'&&x.textContent==='查看上轮发送记录').fire('click');
  const metrics=walk(dialog).filter(x=>x.className==='sm-injection-metric');
  assert.deepEqual(metrics.map(m=>m.children.map(x=>x.textContent)),
-   [['1','已发送档案详情'],['2','只发送了档案名称'],['3','未发送']]);
+   [['1','带详情'],['2','仅带名称'],['3','未带入']]);
  const breakdown=find(dialog,x=>x.className==='sm-injection-breakdown-row');
  assert.equal(breakdown.children[0].textContent,'历史计划');
  const notes=walk(find(dialog,x=>x.className==='sm-preview-counter'))
    .filter(x=>x.className==='sm-preview-counter-note');
  assert.deepEqual(notes.map(x=>x.textContent),['· 已为酒馆正文留空间','· 已按预算重新筛选']);
  assert.equal(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,text);
+}));
+
+test('retry labels distinguish delayed floors and disabled automatic summaries',()=>withUI(()=>{
+  const chat=[{is_user:false,mes:'旧楼'},{is_user:false,mes:'近期楼'}];
+  const memory=freshMemory(),config=defaultSettings(),state={expanded:'cooldown'};
+  config.summary.delayFloors=1;
+  for(let i=0;i<chat.length;i++)memory.tasks[i]={status:'cooldown',code:'network_error',
+    fingerprint:messageFingerprint(chat[i]),userFingerprint:userFingerprint(chat,i),nextRetryAt:Date.now()+60000};
+  const panel=()=>createPendingPanel({memory,chat,config,queue:{},state,chapterCount:0,rerender(){}});
+  const times=root=>walk(root).filter(node=>node.textContent.startsWith('计划重试时间：'));
+  assert.equal(times(panel()).length,1);
+  config.autoSummary=false;
+  let root=panel();
+  assert.ok(find(root,node=>node.textContent==='可手动重试'));
+  assert.equal(times(root).length,0);
+  config.enabled=false;
+  root=panel();
+  assert.ok(find(root,node=>node.textContent==='启用后可重试'));
+  assert.ok(find(root,node=>node.tag==='button'&&node.textContent==='重试').disabled);
+}));
+
+test('preview length failure never claims memory was not sent on a real turn',()=>withUI(async body=>{
+  const ctx={chat:[],getCurrentChatId:()=> 'length-failure'};
+  const view=mountUI({context:()=>ctx,memory:()=>addManual(freshMemory(),'summaries','旧剧情'),
+    settings:defaultSettings,hostBudget:()=>Promise.reject(Error('not available')),queue:{}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+  find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
+  await new Promise(resolve=>setImmediate(resolve));
+  const modal=find(dialog,x=>x.className==='sm-record-modal sm-preview-modal sm-injection-modal');
+  assert.match(find(modal,x=>x.className==='sm-preview-counter').textContent,/暂无法预览发送内容/);
+  assert.equal(find(modal,x=>x.tag==='textarea').value,'暂无法预览发送内容。');
+  assert.doesNotMatch(walk(modal).map(x=>x.textContent).join(' '),/没有发送|上轮未发送/);
 }));

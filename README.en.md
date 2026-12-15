@@ -20,7 +20,7 @@ Automatic summaries and automatic hiding are on for new installs. Opening an exi
 
 - **Revisit a scene.** Search the timeline or enter a message number such as `#42`. Check the original message, edit the summary, or delete it. Switch to the grouped view when you want to skim a longer stretch of the story.
 - **See who last had the key.** Search the item list by name or alias and check the holder, location, and source. Characters, places, and plans each have their own view. Correct a record or lock a field you don't want updated automatically. A last-known location isn't presented as a confirmed current one.
-- **See what the next reply can draw on.** Open **设置 → 记忆发送 → 预览发送内容** (Settings → Memory Sending → Send Preview). See which records would be sent in detail, listed by name, or left out. Expand **角色知情预览** (Character Knowledge Preview) to see what a character is recorded as knowing, hearing, or suspecting, and where it came from. This view doesn't change what gets sent or hide information from the model.
+- **See what the next reply can draw on.** Open **设置 → 记忆发送 → 预览发送内容** (Settings → Memory Sending → Send Preview). See which records would be sent in detail, listed by name, or left out. Expand **角色知情记录** (Character Knowledge Records) to see what a character is recorded as knowing, hearing, or suspecting, and where it came from. This view doesn't change what gets sent or hide information from the model.
 
 ![Item list showing the brass key, paper map, and lantern with their owners or locations](docs/screenshots/items.png)
 

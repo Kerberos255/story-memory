@@ -6,7 +6,7 @@
   "js": "index.js",
   "generate_interceptor": "storyMemoryGenerationInterceptor",
   "author": "Kerberos255",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "auto_update": false,
   "hooks": {"install": "storyMemoryOnInstall", "update": "storyMemoryOnUpdate", "disable": "storyMemoryOnDisable", "delete": "storyMemoryOnDelete"},
   "minimum_client_version": "1.13.2"

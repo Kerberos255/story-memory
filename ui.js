@@ -48,12 +48,21 @@ const svg=(name)=>{
 function button(label,onClick,cls='sm-btn'){
   const b=el('button',cls,label);b.type='button';b.addEventListener('click',onClick);return b;
 }
+let fieldHelpId=0;
+function fieldWithHelp(title,input,help){
+  const wrap=el('div','sm-field'),description=el('small','sm-help',help);
+  description.id='sm-field-help-'+(++fieldHelpId);
+  input.setAttribute('aria-label',title);
+  input.setAttribute('aria-describedby',description.id);
+  wrap.append(el('span','sm-field-label',title),input,description);
+  return wrap;
+}
 function field(title,value,type='text',help=''){
-  const wrap=el('label','sm-field'),caption=el('span','sm-field-label',title);
   const input=el('input','sm-input');input.type=type;input.value=String(value??'');
   if(type==='number')input.addEventListener('input',()=>input.setAttribute('aria-invalid','false'));
-  wrap.append(caption,input);
-  if(help)wrap.append(el('small','sm-help',help));
+  if(help)return {wrapper:fieldWithHelp(title,input,help),input};
+  const wrap=el('label','sm-field');
+  wrap.append(el('span','sm-field-label',title),input);
   return {wrapper:wrap,input};
 }
 let switchHelpId=0;
@@ -280,7 +289,7 @@ export function mountUI(api){
       content.append(el('p','sm-record-modal-explain',isFloor
         ?'将删除此楼层摘要及其提取的物品、场景、角色等状态变化，并使依赖它的上层回顾失效。'
         :'依赖它的上层回顾将失效，下层内容保留；相同的分层组合不会自动再生成。'));
-      content.append(el('p','sm-record-modal-safe','原始聊天不会删除。'+(isFloor?'该楼不会自动补摘，可在「已删除／跳过的摘要」中手动重新摘要。':'')));
+      content.append(el('p','sm-record-modal-safe','原始聊天不会删除。'+(isFloor?'该楼不会自动生成摘要，可在「已删除／跳过的摘要」中手动重新摘要。':'')));
     }else{
       const summaryField=el('label','sm-field');
       summaryField.append(el('span','sm-field-label','剧情摘要'));
@@ -522,7 +531,7 @@ export function mountUI(api){
     const status=pendingGroups(mem,ctx?.chat||[],cfg);
     const busy=Boolean(api.queue.busy||api.queue.chapterRetryBusy);
     const first=!cfg.autoSummary&&!status.complete&&cfg.enabled;
-    const action=button(busy?'正在整理':'批量补摘',()=>api.queue.enqueueMissing(80),first?'sm-btn':'sm-btn sm-btn-primary');
+    const action=button(busy?'正在整理':'批量生成摘要',()=>api.queue.enqueueMissing(80),first?'sm-btn':'sm-btn sm-btn-primary');
     action.disabled=busy||!cfg.enabled;
     title('剧情摘要','时间线、章节与重要事件',action);
     if(first&&typeof api.queue.enqueueTrial==='function'){
@@ -737,7 +746,7 @@ export function mountUI(api){
     }
     manualList('summaries',mem.manual.summaries);
     if(!state.timeline.length&&!mem.manual.summaries.length)emptyState('book','还没有剧情摘要',cfg.enabled
-      ?'有可整理的楼层后，可点「批量补摘」，也可手动添加记忆。':'启用剧情记忆后可整理楼层。');
+      ?'有可整理的楼层后，可点「批量生成摘要」，也可手动添加记忆。':'启用剧情记忆后可整理楼层。');
     manualInput('summaries');
   }
   function disclosureHeading(label){
@@ -847,7 +856,7 @@ export function mountUI(api){
       let input;
       if(fieldName==='presence'){
         input=el('select','sm-input sm-select');
-        for(const [value,label] of [['unknown','未确认'],['present','在场'],['absent','不在场']]){
+        for(const [value,label] of [['unknown','未记录'],['present','在场'],['absent','不在场']]){
           const option=el('option','',label);option.value=value;input.append(option);
         }
         input.value=entry[fieldName]||'unknown';
@@ -919,11 +928,11 @@ export function mountUI(api){
     const location=storyLocationState(state,mem,chat);
     const sceneMatch=kind==='scenes'&&location.name&&
       (state.scenes||[]).find(x=>!x.manual&&entityNameKey(x.name)===entityNameKey(location.name));
-    const group=entity=>kind==='plans'?Number(isClosedPlanStatus(entity.status)):
-      kind==='characters'?({present:0,absent:1}[entity.presence]??2):0;
+    const planGroup=entity=>Number(isClosedPlanStatus(entity.status));
     const entries=(state[kind]||[]).filter(x=>!x.manual).sort((a,b)=>{
       if(sceneMatch){const rank=Number(b===sceneMatch)-Number(a===sceneMatch);if(rank)return rank;}
-      if(kind==='plans'||kind==='characters')return group(a)-group(b)||(b.sourceIndex??-1)-(a.sourceIndex??-1);
+      if(kind==='plans')return planGroup(a)-planGroup(b)||(b.sourceIndex??-1)-(a.sourceIndex??-1);
+      if(kind==='characters')return (b.sourceIndex??-1)-(a.sourceIndex??-1);
       return 0;
     });
     const rules=Object.entries(mem.entityAliases?.[kind]||{});
@@ -996,14 +1005,12 @@ export function mountUI(api){
       count.textContent=terms.length
         ?'找到 '+(activeRows.length+archivedRows.length)+' 条 · 含 '+archivedRows.length+' 条归档':'';
       results.replaceChildren();
-      const cards=(label,rows)=>recordCards(label,rows,extract,null,x=>entityDrawer(kind,x,entries,rules),
-        {...options,container:results});
-      if(kind==='plans'||kind==='characters'){
-        const older=location.unprocessed>=0;
-        const labels=kind==='plans'?[older?'未完结记录（待核对）':'进行中与伏笔','已完成／已结束']:
-          [older?'记录为在场':'在场',older?'记录为不在场':'不在场','未确认'];
-        labels.forEach((label,i)=>cards(label,visible.filter(x=>group(x)===i)));
-      }else cards(kind==='items'?'物品清单':'场景档案',visible);
+      const cards=(label,rows,hideHeading=false)=>recordCards(label,rows,extract,null,x=>entityDrawer(kind,x,entries,rules),
+        {...options,hideHeading,container:results});
+      if(kind==='plans'){
+        ['未记录结局','已结束'].forEach((label,i)=>cards(label,visible.filter(x=>planGroup(x)===i)));
+      }else if(kind==='characters')cards('角色档案',visible,true);
+      else cards(kind==='items'?'物品清单':'场景档案',visible);
       if(activeRows.length>activeLimit)results.append(button('加载更多'+heading+'（还有 '+(activeRows.length-activeLimit)+' 条）',()=>{
         if(terms.length)searchesActive+=60;else collectionLimits.set(kind,activeLimit+60);
         paint();
@@ -1119,7 +1126,7 @@ export function mountUI(api){
     let cfg=settingsDraft||api.settings();
     title('设置','管理摘要渠道、记忆整理和召回方式');
     const box=el('section','sm-settings'),main=el('div','sm-setting-global');
-    const enabled=switchRow('启用剧情记忆',cfg.enabled,'关闭后停止整理与发送，并尝试恢复当前聊天的隐藏正文');
+    const enabled=switchRow('启用剧情记忆',cfg.enabled,'关闭并保存后，停止整理和发送记忆，恢复当前聊天中由插件隐藏的正文。');
     main.append(enabled.wrapper);box.append(main);
 
     const modeWrap=el('div','sm-field'),modeLabel=el('label','sm-field-label','摘要使用的 API');
@@ -1184,14 +1191,12 @@ export function mountUI(api){
     modelLine.append(modelInput,modelPicker,refreshModels);modelWrap.append(modelLabel,modelLine);
     const temp=field('温度',cfg.api.temperature,'number');
     temp.input.min='0';temp.input.max='2';temp.input.step='any';
-    const thinkingWrap=el('label','sm-field');
-    thinkingWrap.append(el('span','sm-field-label','Think 等级'));
     const thinking=el('select','sm-input sm-select');
     for(const [value,label] of [['auto','Auto'],['low','Low'],['medium','Medium'],['high','High'],['max','Max']]){
       const option=el('option','',label);option.value=value;thinking.append(option);
     }
     thinking.value=['auto','low','medium','high','max'].includes(cfg.api.thinkLevel)?cfg.api.thinkLevel:'auto';
-    thinkingWrap.append(thinking,el('small','sm-help','Auto 使用默认等级；手动选择须模型支持。'));
+    const thinkingWrap=fieldWithHelp('Think 等级',thinking,'Auto 使用默认等级；手动选择须模型支持。');
     const max=field('输出上限（可选）',cfg.api.maxTokens??'','number',
       '留空沿用酒馆或服务商的设置；摘要被截断时再填写。');
     max.input.placeholder='自动';max.input.max='65536';max.input.min='256';
@@ -1225,7 +1230,7 @@ export function mountUI(api){
 
     const auto=switchRow('自动摘要',cfg.autoSummary,'按延迟楼层自动整理剧情');
     const hide=switchRow('摘要完成后自动隐藏',cfg.summary.autoHide??false,
-      '只有旧楼层有入选的完整摘要或章节回顾时才隐藏；近期正文保留。\n预算装不下替代记忆时，保留对应的原文。');
+      '只隐藏已有摘要或回顾完整替代的旧正文。近期正文和无法替代的原文会保留。');
     const recent=field('保留正文',cfg.summary.keepRecent,'number');
     const delay=field('延迟摘要',cfg.summary.delayFloors??DEFAULT_SUMMARY_DELAY,'number');
     recent.input.min='0';recent.input.max='50';delay.input.min='0';delay.input.max='50';
@@ -1268,9 +1273,9 @@ export function mountUI(api){
       return {panel,input};
     }
     const leafBatch=levelSetting('L1','章节回顾','合并楼层摘要',cfg.summary.leafBatchThreshold??cfg.summary.chapterEvery??12);
-    const second=levelSetting('L2','阶段回顾','融合多个阶段',cfg.summary.resummaryThreshold??6);
+    const second=levelSetting('L2','阶段回顾','合并章节回顾',cfg.summary.resummaryThreshold??6);
     const higher=levelSetting('L3+','长期回顾','浓缩长期主线',cfg.summary.higherResummaryThreshold??3);
-    const leafKeep=field('保留最近 L0 摘要',cfg.summary.leafKeepRecent??3,'number');
+    const leafKeep=field('暂不合并的楼层摘要',cfg.summary.leafKeepRecent??3,'number');
     leafKeep.input.min='0';leafKeep.input.max='50';
     const compression=el('section','sm-summary-panel');
     const compHead=el('div','sm-summary-head');
@@ -1285,11 +1290,11 @@ export function mountUI(api){
     levelStrip.append(leafBatch.panel,second.panel,higher.panel);
     const keepRow=el('div','sm-level-keep');
     const keepLabel=el('div','sm-level-keep-copy');
-    keepLabel.append(el('strong','','保留最近 L0 摘要'),
-      el('small','','已生成的最新 L0 摘要暂不合并到 L1；与延迟生成 L0 无关。'));
+    keepLabel.append(el('strong','','暂不合并的楼层摘要'),
+      el('small','','最近几条楼层摘要暂不并入章节回顾。'));
     keepRow.append(keepLabel);
     const keepControl=el('label','sm-level-input');
-    keepControl.setAttribute('aria-label','保留最近 L0 摘要');
+    keepControl.setAttribute('aria-label','暂不合并的楼层摘要');
     keepControl.append(leafKeep.input,el('span','','条'));
     keepRow.append(keepControl);
     compHead.append(pipeline);
@@ -1299,7 +1304,7 @@ export function mountUI(api){
     retries.input.min='0';retries.input.max='2';retries.input.step='1';
     const retryRow=el('div','sm-summary-retry'),retryCopy=el('div','sm-summary-retry-copy');
     retryCopy.append(el('strong','','网络失败重试次数'),
-      el('small','','单次任务额外重试 0–2 次；临时故障还有有限自动恢复。'));
+      el('small','','遇到网络错误，可重试 0–2 次。'));
     const retryControl=el('label','sm-level-input');
     retryControl.setAttribute('aria-label','网络失败重试次数');
     retryControl.append(retries.input,el('span','','次'));
@@ -1314,7 +1319,7 @@ export function mountUI(api){
     const flagGroup=el('div','sm-switch-grid');
     flagGroup.append(...flags.map(([,x])=>x.wrapper));
     const budget=field('记忆长度上限（约 Tokens）',cfg.injection.budget,'number',
-      '默认 16,000；只限制每轮注入的剧情记忆，不包含聊天、预设和世界书。小上下文模型建议适当调低。');
+      '默认 16,000 Tokens，只限制每轮发送的剧情记忆。');
     budget.input.min='400';budget.input.max='18000';budget.input.step='1';
     const previewButton=button('预览发送内容',()=>{
       let budgetValue,recentValue;
@@ -1382,7 +1387,7 @@ export function mountUI(api){
     const historySection=el('section','sm-memory-search-section');
     const historyHeading=el('div','sm-memory-search-heading');
     historyHeading.append(el('strong','','历史检索'),
-      el('small','','开启后检索并发送相关历史给主模型，无需额外 API。'));
+      el('small','','开启后，相关历史会随聊天发给主模型。'));
     historySection.append(historyHeading,retrievalEnabled.wrapper,
       historyCountFields);
 
@@ -1409,7 +1414,7 @@ export function mountUI(api){
     const lookupSection=el('section','sm-memory-search-section');
     const lookupHeading=el('div','sm-memory-search-heading');
     lookupHeading.append(el('strong','','工具检索'),
-      el('small','','主模型按需查档案和摘要，无需向量 API。酒馆与模型须支持工具调用。'));
+      el('small','','AI 可按需调用工具查档案和摘要。请在酒馆开启「函数调用」，并使用支持工具调用的模型和 API。'));
     const modelLookup=switchRow('启用工具检索',cfg.retrieval?.modelLookup===true);
     const lookupCost=el('small','sm-help','只有 AI 用到查档时，才会多发一次主模型请求。');
     lookupCost.id='sm-tool-lookup-cost';lookupHeading.append(lookupCost);
@@ -1455,13 +1460,13 @@ export function mountUI(api){
     const extractionPanel=el('section','sm-extraction-panel');
     const extractionHeading=el('div','sm-memory-search-heading');
     extractionHeading.append(el('strong','','实体提取'),
-      el('small','','控制 L0 是否新增和更新独立档案；旧记录保留，与「记忆发送」独立。'));
+      el('small','','关闭后不再新增或更新此类档案，已有档案不变。发送范围在「记忆发送」中设置。'));
     const extractionGrid=el('div','sm-switch-grid sm-extraction-grid');
     extractionGrid.append(...extractionSwitches.map(([,row])=>row.wrapper));
     extractionPanel.append(extractionHeading,extractionGrid);
 
     const promptConfigs=[
-      {key:'summaryFull',name:'楼层摘要与状态提取',desc:'整理本轮剧情，按上方开关提取实体档案',def:DEFAULT_SUMMARY_PROMPT,initial:effectiveSummaryPrompt(cfg)},
+      {key:'summaryFull',name:'楼层摘要与状态提取',desc:'整理本轮剧情，并按所选类别更新档案。',def:DEFAULT_SUMMARY_PROMPT,initial:effectiveSummaryPrompt(cfg)},
       {key:'chapter',name:'章节回顾（L1）',desc:'将楼层摘要整理为章节',def:DEFAULT_CHAPTER_PROMPT,initial:cfg.prompts.chapter||DEFAULT_CHAPTER_PROMPT},
       {key:'resummary2',name:'阶段回顾（L2）',desc:'进一步融合多条章节回顾',def:DEFAULT_RESUMMARY2_PROMPT,initial:cfg.prompts.resummary2||DEFAULT_RESUMMARY2_PROMPT},
       {key:'overview',name:'长期回顾（L3+）',desc:'持续压缩旧剧情，保留长期主线',def:DEFAULT_OVERVIEW_PROMPT,initial:cfg.prompts.overview||DEFAULT_OVERVIEW_PROMPT}
@@ -1522,7 +1527,7 @@ export function mountUI(api){
         next.summary.delayFloors=settingNumber(delay.input,'延迟摘要',0,50);
         next.summary.autoHide=hide.input.checked;
         next.summary.leafBatchThreshold=settingNumber(leafBatch.input,'L1 压缩阈值',0,100);
-        next.summary.leafKeepRecent=settingNumber(leafKeep.input,'保留最近 L0 摘要',0,50);
+        next.summary.leafKeepRecent=settingNumber(leafKeep.input,'暂不合并的楼层摘要',0,50);
         next.summary.resummaryThreshold=settingNumber(second.input,'L2 压缩阈值',0,100);
         next.summary.higherResummaryThreshold=settingNumber(higher.input,'L3+ 压缩阈值',0,100);
         delete next.summary.chapterEvery;
@@ -1647,25 +1652,24 @@ export function mountUI(api){
   }
   function characterKnowledgeDisclosure(){
     const panel=el('details','sm-injection-raw sm-knowledge-preview');
-    panel.append(disclosureHeading('角色知情预览'));
+    panel.append(disclosureHeading('角色知情记录'));
     const inside=el('div','sm-knowledge-preview-content');
     panel.append(inside);
     panel.addEventListener('toggle',()=>{
       if(!panel.open||inside.childElementCount)return;
       const ctx=api.context(),chat=ctx?.chat||[];
       const roles=knowledgePreviewRoles(deriveState(api.memory(),chat));
-      inside.append(el('p','sm-help','只供查看，不影响发送。未记录不等于不知情。'));
       if(!roles.length){
-        inside.append(el('p','sm-knowledge-preview-empty','还没有角色档案。整理出人物后，就能在这里按角色查看。'));
+        inside.append(el('p','sm-knowledge-preview-empty','暂无角色档案。'));
         return;
       }
       const picker=el('select','sm-input sm-select');
       picker.id='sm-knowledge-role';
-      const caption=el('label','sm-field-label','选择角色');caption.htmlFor=picker.id;
-      const placeholder=el('option','','请选择角色');placeholder.value='';placeholder.disabled=true;
+      picker.setAttribute('aria-label','选择角色');
+      const placeholder=el('option','','选择角色');placeholder.value='';placeholder.disabled=true;
       picker.append(placeholder);
       for(const {id,name,ambiguous} of roles){
-        const opt=el('option','',name+(ambiguous?'（身份待核对）':''));
+        const opt=el('option','',name+(ambiguous?'（身份有冲突）':''));
         opt.value=id;picker.append(opt);
       }
       picker.value='';
@@ -1680,7 +1684,7 @@ export function mountUI(api){
         for(const row of rows.slice(visible,visible+chunkSize)){
           const item=el('li','sm-knowledge-preview-row');
           const meta=[row.stance,...(row.stance==='听说'?[]:[row.source]),
-            ...(row.floor===null?[]:['#'+row.floor]),...(row.verified?[]:['来源待核对'])];
+            ...(row.floor===null?[]:['#'+row.floor]),...(row.verified?[]:['未找到原文依据'])];
           item.append(el('p','',row.fact),el('span','sm-record-state',meta.join(' · ')));
           list.append(item);
         }
@@ -1693,12 +1697,12 @@ export function mountUI(api){
         const selected=roles.find(role=>role.id===picker.value);
         rows=knowledgePreviewRows(selected,chat);
         visible=0;list.replaceChildren();
-        status.textContent=selected?.ambiguous?'这个角色有同名或身份冲突。先在角色档案核对，再查看知情记录。':
-          rows.length?'已记录 '+rows.length+' 条':'暂时没有这个角色的知情记录。';
+        status.textContent=selected?.ambiguous?'同名角色身份有冲突，请在角色档案中区分。':
+          rows.length?'已记录 '+rows.length+' 条':'暂无知情记录。';
         appendRows();
       });
       results.append(status,list,more);
-      inside.append(caption,picker,results);
+      inside.append(picker,results);
     });
     return panel;
   }
@@ -1717,7 +1721,7 @@ export function mountUI(api){
     const panel=el('section','sm-record-modal sm-preview-modal sm-injection-modal');
     recordOverlay=overlay;
     panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');
-    const heading=el('h3','sm-record-modal-title','发送预览');
+    const heading=el('h3','sm-record-modal-title','记忆发送预览');
     heading.id='sm-injection-preview-heading';
     panel.setAttribute('aria-labelledby',heading.id);
     const header=el('div','sm-record-modal-head');
@@ -1729,16 +1733,17 @@ export function mountUI(api){
     const textarea=textArea(result||'当前没有需要发送的记忆。',10);
     textarea.readOnly=true;textarea.setAttribute('aria-label','发送预览内容');
     const raw=el('details','sm-injection-raw');
-    raw.append(disclosureHeading('查看完整记忆文本'),textarea);
+    const rawHeading=disclosureHeading('查看本次记忆文本');
+    raw.append(rawHeading,textarea);
     const metrics=el('div','sm-injection-metrics');
     const metricLabel=el('p','sm-injection-metric-label');
     const figures=[
-      ['details','发送档案详情','已发送档案详情'],
-      ['names','只发送档案名称','只发送了档案名称'],
-      ['unsent','不发送','未发送'],
-    ].map(([key,preview,sent])=>{
+      ['details','带详情'],
+      ['names','仅带名称'],
+      ['unsent','未带入'],
+    ].map(([key,caption])=>{
       const item=el('div','sm-injection-metric'),value=el('strong','','—'),label=el('span');
-      item.append(value,label);metrics.append(item);return {key,preview,sent,value,label};
+      item.append(value,label);metrics.append(item);label.textContent=caption;return {key,value};
     });
     const budget=el('p','sm-preview-counter');
     const breakdown=el('details','sm-injection-breakdown');
@@ -1754,23 +1759,24 @@ export function mountUI(api){
       const value=String(showSnapshot?snapshot?.text||'':simulated||'');
       const report=showSnapshot?snapshot?.usage:previewReady?usage:null;
       const disabled=!showSnapshot&&!canSimulate;
-      explanation.textContent=showSnapshot?'这是上轮提交给酒馆的扩展记忆，不是模型请求全文。':canSimulate
-        ?'按当前设置模拟，不联网，不含线上语义召回。':savedEnabled
-          ?'停用尚未保存。保存后才会停止发送扩展记忆。':'已停用剧情记忆，不会发送扩展记忆。';
-      textarea.value=value||(disabled?'按当前设置，剧情记忆停用，不会发送扩展记忆。':'当前没有需要发送的记忆。');
+      explanation.textContent=showSnapshot?'上轮提交给酒馆的剧情记忆，不含聊天等其他内容。':canSimulate
+        ?'当前设置预览':savedEnabled
+          ?'停用尚未保存。保存后才会停止发送记忆。':'剧情记忆已停用。';
+      heading.textContent=showSnapshot?'上轮发送记录':'记忆发送预览';
+      rawHeading.children[0].textContent=showSnapshot?'查看上轮记忆文本':'查看本次记忆文本';
+      const previewUnavailable=!showSnapshot&&(previewFailed||report?.tokenLimitFailed);
+      textarea.value=previewUnavailable?'暂无法预览发送内容。':value||(disabled?'剧情记忆已停用。':'当前没有需要发送的记忆。');
       textarea.scrollTop=0;
       metricLabel.hidden=metrics.hidden=!report?.entities;
-      metricLabel.textContent=showSnapshot?'上轮档案发送情况':'档案会怎样发给 AI';
-      for(const {key,preview,sent,value,label} of figures){
+      metricLabel.textContent='档案统计';
+      for(const {key,value} of figures)
         value.textContent=report?.entities?.[key]?.toLocaleString()??'—';
-        label.textContent=showSnapshot?sent:preview;
-      }
-      budget.textContent=disabled?'按当前设置模拟 · 已停用':
-        report?.tokenLimitFailed?'预算校验未通过，没有发送扩展记忆。':
-        report?(report.tokenEstimated?'保守估算 ':'')+report.usedTokens.toLocaleString()+' / '+
+      budget.textContent=disabled?'已停用':
+        report?.tokenLimitFailed?(showSnapshot?'上轮未发送记忆：超出可用长度。':'暂无法预览发送内容：超出可用长度。'):
+        report?'记忆用量：'+(report.tokenEstimated?'约 ':'')+report.usedTokens.toLocaleString()+' / '+
           report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符':
-        !showSnapshot&&previewFailed?'分词统计失败，未确认发送预算。':
-        showSnapshot?'上轮提交给酒馆的记忆 · 正在统计 Token…':'正在统计 Token…';
+        !showSnapshot&&previewFailed?'暂无法预览发送内容：未能计算长度。':
+        '正在计算记忆长度…';
       if(!disabled&&report&&!report.tokenLimitFailed){
         if(report.budgetTokens<report.configuredBudgetTokens)
           budget.append(' ',el('span','sm-preview-counter-note','· 已为酒馆正文留空间'));
@@ -1779,7 +1785,7 @@ export function mountUI(api){
       }
       if(showSnapshot&&!report)void countTokens(ctx,value).then(measured=>{
         if(recordOverlay!==overlay||epoch!==previewEpoch)return;
-        budget.textContent=(measured.estimated?'约 ':'')+measured.tokens.toLocaleString()+
+        budget.textContent='记忆用量：'+(measured.estimated?'约 ':'')+measured.tokens.toLocaleString()+
           ' Tokens · '+characterCount(value).toLocaleString()+' 字符';
       });
       const sections=report?.sections||[];
@@ -1813,9 +1819,9 @@ export function mountUI(api){
     update();
     const footer=el('div','sm-record-modal-footer');
     if(hasSnapshot){
-      const toggle=button('查看上轮提交给酒馆的记忆',()=>{
+      const toggle=button('查看上轮发送记录',()=>{
         showSnapshot=!showSnapshot;
-        toggle.textContent=showSnapshot?'返回模拟预览':'查看上轮提交给酒馆的记忆';
+        toggle.textContent=showSnapshot?'返回当前设置预览':'查看上轮发送记录';
         update();
       },'sm-btn');
       footer.append(toggle);
