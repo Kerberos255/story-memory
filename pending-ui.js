@@ -99,11 +99,19 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
   const sectionHeading=element('div','sm-progress-section-heading');
   sectionHeading.append(element('strong','','待处理任务'),element('span','', '按状态分类'));
   panel.append(sectionHeading);
+  const retryEligible=groups.cooldown.length&&config.enabled&&config.autoSummary
+    ?new Set(automaticFloorIndices({...memory,tasks:{}},chat,config.summary?.delayFloors??DEFAULT_SUMMARY_DELAY))
+    :new Set();
+  const retryTime=i=>{
+    const at=taskForFloor(memory,chat,i)?.nextRetryAt;
+    return retryEligible.has(i)&&Number.isFinite(at)&&at>0?at:null;
+  };
+  const autoRetry=groups.cooldown.some(i=>retryTime(i)!==null);
   const groupInfo={
     failed:{title:'需要关注',sub:'自动处理已停止，请检查原因'},
-    cooldown:{title:'等待自动重试',sub:!config.enabled?'启用后可重试':!config.autoSummary?'自动整理已关闭，可手动重试':'临时故障，冷却后自动恢复'},
+    cooldown:{title:autoRetry?'等待自动重试':'等待重试',sub:!config.enabled?'启用后可重试':autoRetry?'符合自动整理条件的楼层稍后重试':'可手动重试'},
     running:{title:'正在整理',sub:queued.size?queued.size+' 楼排队中，按顺序处理':'摘要任务执行中'},
-    ready:{title:'等待整理',sub:!config.enabled?'启用后可整理':!config.autoSummary?'自动整理已关闭，可手动补摘':'可自动处理，也能手动补摘'},
+    ready:{title:'等待整理',sub:!config.enabled?'启用后可整理':'可手动生成摘要。'},
     delay:{title:'延迟保护',sub:'最近的剧情暂缓自动整理'}
   };
   const groupList=element('div','sm-progress-groups');
@@ -144,16 +152,17 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
         for(const i of indices.slice(0,24)){
           const task=taskForFloor(memory,chat,i)||{};
           const row=element('div','sm-progress-task'),text=element('div','sm-progress-task-copy');
-          text.append(element('strong','', '#'+i+' · '+(queued.has(i)?'已排队':active?'正在处理':kind==='failed'?'整理失败':'等待恢复')));
+          text.append(element('strong','', '#'+i+' · '+(queued.has(i)?'已排队':active?'正在处理':kind==='failed'?'整理失败':'等待重试')));
           if(queued.has(i))text.append(element('small','', '排队第 '+queued.get(i)+' 位'));
           if(!active)text.append(element('small','',describeTaskError(task)));
-          if(kind==='cooldown'&&Number(task.nextRetryAt)>0)
-            text.append(element('small','', '预计 '+new Date(task.nextRetryAt).toLocaleTimeString('zh-CN')+' 后重试'));
+          const at=kind==='cooldown'?retryTime(i):null;
+          if(at!==null)
+            text.append(element('small','', '计划重试时间：'+new Date(at).toLocaleTimeString('zh-CN')));
           if(kind==='failed')
             text.append(element('small','', '已尝试 '+(task.attempts||1)+' 次 · '+
               (task.updatedAt?new Date(task.updatedAt).toLocaleString('zh-CN'):'时间未知')));
           row.append(text);
-          if(!active)row.append(queueButton(kind==='failed'?'重新整理':'立即重试',
+          if(!active)row.append(queueButton(kind==='failed'?'重新整理':'重试',
             [i],'sm-btn sm-btn-sm'+(kind==='failed'?' sm-btn-primary':'')));
           details.append(row);
         }
@@ -161,7 +170,7 @@ export function createPendingPanel({memory,chat,config,queue,state,summary,chapt
         const grid=element('div','sm-progress-floor-grid');
         for(const i of indices.slice(0,24)){
           const item=queueButton('#'+i,[i],'sm-progress-floor');
-          if(!item.disabled)item.title=kind==='delay'?'手动补摘（自动延迟保护仍生效）':'单楼补摘';
+          if(!item.disabled)item.title=kind==='delay'?'手动生成本楼摘要（不改变自动整理的延迟设置）':'生成本楼摘要';
           grid.append(item);
         }
         details.append(grid);
