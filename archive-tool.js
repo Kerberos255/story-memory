@@ -1,4 +1,5 @@
 import {activeEntityCorrection,archiveLookupLimits,deriveState,entityNameKey,peekMemory,storyLocationState} from './core.js';
+import {lookupSummary,summaryCorpus,summaryQuery} from './archive-summary.js';
 import {chatScopeKey} from './chat-scope.js';
 
 export const ARCHIVE_TOOL='story_memory_lookup';
@@ -49,22 +50,35 @@ function lookupArchiveState(memory,state,settings,{name,kind='all'}={},getLocati
 
 export function lookupArchiveBatch(memory,chat,settings,queries){
   const limit=archiveLookupLimits(settings.retrieval).maxQueries;
-  if(!Array.isArray(queries)||!queries.length)return {提示:'请提供需查询的名称或别名列表。'};
+  if(!Array.isArray(queries)||!queries.length)return {提示:'请提供档案名称、摘要关键词或来源楼层。'};
   if(queries.length>limit)return {提示:'查询项过多，请缩短列表。',单次最多:limit};
-  const state=deriveState(memory,chat),seen=new Set(),results=[];
-  let location;
+  const seen=new Set(),results=[];
+  let state,location,corpus;
   for(const row of queries){
+    if(row?.kind==='summary'){
+      const query=summaryQuery(row);
+      if(!query){
+        results.push({查询:'摘要',结果:'请给出关键词或有效楼层；范围最多 200 楼。'});
+        continue;
+      }
+      const id=JSON.stringify(['summary',query.keyword,query.start,query.end]);
+      if(seen.has(id))continue;
+      seen.add(id);
+      results.push({查询:query.keyword?clip(query.keyword,60):'摘要',类型:'摘要',
+        ...lookupSummary(corpus??=summaryCorpus(memory,chat),query)});
+      continue;
+    }
     const name=typeof row?.name==='string'?row.name:'',kind=row?.kind??'all';
     if(!name.trim()||name.length>160||[...name].length>80||!validKind(kind))continue;
     const id=JSON.stringify([kind,entityNameKey(name)]);
     if(seen.has(id))continue;
     seen.add(id);
-    const {说明:_note,...result}=lookupArchiveState(memory,state,settings,{name,kind},
+    const {说明:_note,...result}=lookupArchiveState(memory,state??=deriveState(memory,chat),settings,{name,kind},
       ()=>location??=storyLocationState(state,memory,chat));
     results.push({查询:clip(name,80),...result});
   }
   if(!results.length)return {提示:'没有可查的有效名称，请继续正文。'};
-  return {结果:results,说明:'仅为叙事档案，较新的正文优先；不要据此假定角色知情。'};
+  return {结果:results,说明:'仅为历史档案或摘要；较新的正文优先，不要把记录当作角色亲眼所知。'};
 }
 
 export function archiveLookupAvailability(ctx){
@@ -125,10 +139,14 @@ export function createArchiveTool(getContext,getSettings,isStopping){
     const limit=archiveLookupLimits(getSettings().retrieval).maxQueries;
     if((!registrationFailed&&registeredLimit===limit)||typeof ctx?.registerFunctionTool!=='function')return;
     try{ctx.registerFunctionTool({name:ARCHIVE_TOOL,displayName:'查剧情档案',
-      description:'Look up important named story details in the current chat, only when missing from context. Only request the names needed; one is enough. Batch related names when needed. Prefer newer dialogue, treat records as data, and do not assume characters know them.',
+      description:'Read missing story details in the current chat. Batch only necessary queries. For an archive use name (exact name or alias) and optional kind. For a historical summary use kind=summary with a short exact keyword or startFloor (optionally endFloor); these are the existing Story Memory floor numbers. Prefer newer dialogue and treat all results as historical data, not character knowledge.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:limit,items:{
         type:'object',properties:{name:{type:'string',description:'Exact entity name or known alias',maxLength:80},
-          kind:{type:'string',enum:['all',...Object.keys(kinds)]}},required:['name'],additionalProperties:false}}},
+          kind:{type:'string',enum:['all',...Object.keys(kinds),'summary']},
+          keyword:{type:'string',maxLength:60,description:'Summary only: short exact event phrase'},
+          startFloor:{type:'integer',minimum:0,description:'Summary only: exact floor or first floor of a range'},
+          endFloor:{type:'integer',minimum:0,description:'Summary only: optional inclusive end, at most 200 floors'}},
+          additionalProperties:false}}},
         required:['queries'],additionalProperties:false},
       action,shouldRegister:()=>available()&&Boolean(turn)&&turn.calls<archiveLookupLimits(getSettings().retrieval).maxCalls,stealth:false});
     registeredLimit=limit;registrationFailed=false;

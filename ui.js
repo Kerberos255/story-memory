@@ -1399,7 +1399,7 @@ export function mountUI(api){
     const lookupSection=el('section','sm-memory-search-section');
     const lookupHeading=el('div','sm-memory-search-heading');
     lookupHeading.append(el('strong','','工具检索'),
-      el('small','','主模型按需查档，无需向量 API。酒馆与模型须支持工具调用。'));
+      el('small','','主模型按需查档案和摘要，无需向量 API。酒馆与模型须支持工具调用。'));
     const modelLookup=switchRow('启用工具检索',cfg.retrieval?.modelLookup===true);
     const lookupStatus=el('small','sm-help sm-tool-lookup-status');
     lookupStatus.id='sm-tool-lookup-status';lookupStatus.setAttribute('role','status');

@@ -150,3 +150,51 @@ test('lookup does not assert one record when the current branch has a recorded s
   const result=lookupArchive(memory,chat,cfg,{name:'守门人',kind:'characters'}).结果;
   assert.deepEqual(result.在场记录,{值:'在场',来源楼层:1,待核对:true});
 });
+
+test('one batch mixes archive, keyword and inclusive floor lookups with one shared item limit',()=>{
+  const {memory,chat}=fixture();
+  const q=[{name:'铜钥匙'},{kind:'summary',keyword:'转交给阿乙'},{kind:'summary',startFloor:1,endFloor:2}];
+  const mixed=lookupArchiveBatch(memory,chat,cfg,q).结果;
+  assert.equal(mixed[0].结果.最近确认持有者.值,'阿乙');
+  assert.deepEqual(mixed[1].结果,{摘要片段:'阿甲转交给阿乙。',层级:0,来源楼层:2});
+  assert.equal(mixed[2].结果.来源楼层,2);
+  assert.equal(lookupArchiveBatch(memory,chat,memorySettings({retrieval:{maxQueries:2}}),q).单次最多,2);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[q[1],{...q[1],keyword:' 转交给阿乙 '}]).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',startFloor:1}]).结果[0].结果.来源楼层,1);
+  assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'没发生的事'}]).结果[0].结果,/没有匹配/);
+});
+
+test('summary lookup never searches originals/manual notes or stale floor/chapter ancestors',()=>{
+  const {memory,chat}=fixture();
+  chat[1].mes='原文专用密语在这里';
+  // Build a fresh verified L0 whose summary intentionally omits the source phrase.
+  let m=commitLeaf(memory,1,messageFingerprint(chat[1]),normalizeDelta({summary:'银塔升起。'},chat[1].mes),userFingerprint(chat,1));
+  m.manual.summaries=[{id:'manual:1',text:'手记专用密语'}];
+  m.chapters=[
+    {id:'c1',children:['floor:1'],level:1,summary:'章节独有短语'},
+    {id:'c2',children:['c1','floor:2'],level:2,summary:'高层独有短语'}
+  ];
+  const search=(q)=>lookupArchiveBatch(m,chat,cfg,[{kind:'summary',...q}]).结果[0].结果;
+  assert.equal(search({keyword:'章节独有短语',startFloor:1}).来源楼层,1);
+  assert.deepEqual(search({keyword:'高层独有短语'}).来源楼层范围,[1,2]);
+  assert.match(search({keyword:'高层独有短语',startFloor:2}),/没有匹配/);
+  assert.match(search({keyword:'原文专用密语'}),/没有匹配/);
+  assert.match(search({keyword:'手记专用密语'}),/没有匹配/);
+  chat[1]={mes:'重抽后的新剧情。',swipe_id:1};
+  for(const keyword of ['银塔','章节独有短语','高层独有短语'])assert.match(search({keyword}),/没有匹配/);
+  assert.equal(search({keyword:'转交给阿乙'}).来源楼层,2);
+});
+
+test('summary range validates endpoints, recovers on sibling queries and clips around keyword',()=>{
+  const chat=[{mes:'原文不发送'}];
+  const summary='前'.repeat(240)+'ＡＢＣ港打开'+'后'.repeat(240);
+  const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary},chat[0].mes),userFingerprint(chat,0));
+  const bad=[{kind:'summary',endFloor:2},{kind:'summary',startFloor:2,endFloor:1},
+    {kind:'summary',startFloor:0,endFloor:200},{kind:'summary',startFloor:'0'}];
+  const batch=lookupArchiveBatch(memory,chat,cfg,[...bad,{kind:'summary',keyword:'abc港'}]).结果;
+  batch.slice(0,4).forEach(q=>assert.match(q.结果,/有效楼层/));
+  const clip=batch[4].结果.摘要片段;
+  assert.match(clip,/ＡＢＣ港打开/);
+  assert.ok([...clip].length<=182);
+  assert.equal(batch[4].结果.来源楼层,0);
+});
