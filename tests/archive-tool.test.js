@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ARCHIVE_TOOL as tool,archiveLookupAvailability,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
-import {META_KEY,commitLeaf,defaultSettings,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
+import {META_KEY,commitLeaf,correctEntity,defaultSettings,deriveState,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
 
 const cfg=defaultSettings();
 function fixture(){
@@ -116,4 +116,37 @@ test('host tool registration failure disables only lookup and can recover',()=>{
   assert.doesNotThrow(()=>c.begin('normal'));
   ctx.registerFunctionTool=()=>{};
   c.register(ctx);assert.equal(c.status(),'ready');
+});
+
+test('lookup uses active field-level corrections without attributing them to extraction floors',()=>{
+  const {chat,memory}=fixture(),id=deriveState(memory,chat).items[0].entity_id,q={name:'铜钥匙'};
+  const local=correctEntity(memory,chat,'items',id,{owner:'旅人',location:'背包',status:'随身'},{owner:true});
+  const read=(m)=>lookupArchiveBatch(m,chat,cfg,[q]).结果[0].结果;
+  assert.deepEqual(read(local).最近确认持有者,{值:'旅人',来源:'人工纠错'});
+  assert.deepEqual(read(local).最近确认位置,{值:'背包',来源:'人工纠错'});
+  chat.push({mes:'阿乙把铜钥匙放到木桌上。'});
+  const next=commitLeaf(local,3,messageFingerprint(chat[3]),normalizeDelta({summary:chat[3].mes,items:[
+    {op:'update',name:'铜钥匙',owner:'阿乙',location:'木桌',evidence:chat[3].mes}
+  ]},chat[3].mes),userFingerprint(chat,3));
+  assert.deepEqual(read(next).最近确认持有者,{值:'旅人',来源:'人工纠错'});
+  assert.deepEqual(read(next).最近确认位置,{值:'木桌',来源楼层:3,待核对:false});
+  assert.deepEqual(read(next).最近确认状态,{值:'随身',来源:'人工纠错'});
+  const cleared=correctEntity(next,chat,'items',id,{owner:''},{owner:true});
+  assert.equal(read(cleared).最近确认持有者,undefined);
+});
+
+test('lookup does not assert one record when the current branch has a recorded same-category conflict',()=>{
+  const chat=[{is_user:true,mes:'守门人呢？'},{mes:'守门人甲在场。'},{mes:'第二位守门人也来了。'}];
+  let memory=freshMemory();
+  for(const i of [1,2])memory=commitLeaf(memory,i,messageFingerprint(chat[i]),normalizeDelta({
+    summary:chat[i].mes,characters:[{op:'add',name:'守门人',presence:'present',evidence:chat[i].mes}],
+    items:i===1?[{op:'add',name:'守门人',owner:'旅人',evidence:chat[i].mes}]:[]
+  },chat[i].mes),userFingerprint(chat,i));
+  const batch=lookupArchiveBatch(memory,chat,cfg,[{name:' 守门人 '},{name:'守门人',kind:'items'}]).结果;
+  assert.deepEqual(batch[0].冲突类别,['人物']);
+  assert.equal(typeof batch[0].结果,'string');
+  assert.equal(batch[1].结果.最近确认持有者.值,'旅人');
+  chat[2]={mes:'没有第二个人。',swipe_id:1};
+  const result=lookupArchive(memory,chat,cfg,{name:'守门人',kind:'characters'}).结果;
+  assert.deepEqual(result.在场记录,{值:'在场',来源楼层:1,待核对:true});
 });

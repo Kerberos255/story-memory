@@ -540,6 +540,17 @@ export function clearEntityCorrection(memory,kind,id){
   const values={...memory.entityCorrections[kind]};delete values[id];
   return {...memory,entityCorrections:{...memory.entityCorrections,[kind]:values},revision:(Number(memory.revision)||0)+1};
 }
+// Shared by derivation and archive lookup; a correction is active per field.
+function newerThanCorrection(entity,correction,field){
+  const current=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
+  const recorded=correction?.sources?.[field];
+  return Number.isInteger(recorded)&&current>recorded;
+}
+export function activeEntityCorrection(memory,kind,entity,field){
+  const correction=memory.entityCorrections?.[kind]?.[entity.entity_id];
+  return correction?.values!=null&&Object.hasOwn(correction.values,field)&&
+    (correction.locks?.[field]===true||!newerThanCorrection(entity,correction,field));
+}
 const STATE_CHECKPOINT_INTERVAL=128;
 const stateCheckpointCache=new WeakMap();
 function cloneStateEntity(entity){
@@ -748,8 +759,8 @@ export function deriveState(memory,chat,validFloors=null) {
         let applied=0,stale=0;const lockedFields=[],lockConflicts=[];
         for(const [field,value] of Object.entries(correction.values)){
           const sourceVersion=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
-          const recorded=correction.sources?.[field],locked=correction.locks?.[field]===true;
-          const newer=Number.isInteger(recorded)&&sourceVersion>recorded;
+          const locked=correction.locks?.[field]===true;
+          const newer=newerThanCorrection(entity,correction,field);
           if(locked&&newer&&!Object.is(entity[field]??null,value??null))
             lockConflicts.push({field,floor:sourceVersion,extracted:entity[field]??null});
           // Locked fields retain the user's confirmed value; unlocked corrections yield to newer evidence.
