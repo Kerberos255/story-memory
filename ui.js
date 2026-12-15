@@ -1380,23 +1380,25 @@ export function mountUI(api){
       el('small','','开启后用向量模型召回并发送相关记忆给主模型。'));
     semanticSection.append(semanticHeading,vector.wrapper);
 
-    const vectorConfig=el('details','sm-memory-vector-config');
-    const vectorConfigHead=el('summary','sm-memory-vector-config-head');
-    const vectorConfigCopy=el('span','sm-memory-vector-config-copy');
-    vectorConfigCopy.append(el('strong','','向量模型配置'),
-      el('small','','Embedding API、模型与重排参数'));
-    vectorConfigHead.append(vectorConfigCopy,svg('chevron'));
-    const vectorConfigBody=el('div','sm-memory-vector-config-body');
-    vectorConfigBody.append(vectorUrl.wrapper,vectorKey.wrapper,vectorModel.wrapper,
-      grid(topK.wrapper,threshold.wrapper),rerankSection,vectorHelp,vectorStatus,vectorActions);
-    vectorConfig.append(vectorConfigHead,vectorConfigBody);
-    semanticSection.append(vectorConfig);
+    const retrievalConfig=(title,subtitle,...contents)=>{
+      const details=el('details','sm-memory-retrieval-config');
+      const head=el('summary','sm-memory-retrieval-config-head');
+      const copy=el('span','sm-memory-retrieval-config-copy');
+      copy.append(el('strong','',title),el('small','',subtitle));
+      head.append(copy,svg('chevron'));
+      const body=el('div','sm-memory-retrieval-config-body');
+      body.append(...contents);details.append(head,body);
+      return details;
+    };
+    semanticSection.append(retrievalConfig('向量模型配置','Embedding API、模型与重排参数',
+      vectorUrl.wrapper,vectorKey.wrapper,vectorModel.wrapper,
+      grid(topK.wrapper,threshold.wrapper),rerankSection,vectorHelp,vectorStatus,vectorActions));
 
     const lookupSection=el('section','sm-memory-search-section');
     const lookupHeading=el('div','sm-memory-search-heading');
-    lookupHeading.append(el('strong','','模型查档'),
-      el('small','','模型需要时查询当前聊天档案。需酒馆和主模型支持工具调用，无需向量 API。'));
-    const modelLookup=switchRow('允许模型查档',cfg.retrieval?.modelLookup===true);
+    lookupHeading.append(el('strong','','工具检索'),
+      el('small','','主模型按需查档，无需向量 API。酒馆与模型须支持工具调用。'));
+    const modelLookup=switchRow('启用工具检索',cfg.retrieval?.modelLookup===true);
     const lookupLimits=archiveLookupLimits(cfg.retrieval);
     const lookupQueries=field('单次最多查询项数',lookupLimits.maxQueries,'number');
     const lookupCalls=field('每条回复最多调用次数',lookupLimits.maxCalls,'number');
@@ -1405,13 +1407,9 @@ export function mountUI(api){
       control.input.max=String(ARCHIVE_LOOKUP_LIMITS[key].max);
       control.input.step='1';
     }
-    const lookupControls=grid(lookupQueries.wrapper,lookupCalls.wrapper);
-    const updateLookupControls=()=>{
-      lookupControls.hidden=!modelLookup.input.checked;
-      lookupQueries.input.disabled=lookupCalls.input.disabled=lookupControls.hidden;
-    };
-    modelLookup.input.addEventListener('change',updateLookupControls);updateLookupControls();
-    lookupSection.append(lookupHeading,modelLookup.wrapper,lookupControls);
+    lookupSection.append(lookupHeading,modelLookup.wrapper,
+      retrievalConfig('工具检索配置','设置单次查询项数和每条回复的调用上限',
+        grid(lookupQueries.wrapper,lookupCalls.wrapper)));
     box.append(accordion('retrieval','记忆检索','找回与当前剧情相关的旧信息',[
       historySection,semanticSection,lookupSection
     ]));
@@ -1504,8 +1502,8 @@ export function mountUI(api){
         delete next.injection.retrieval;
         delete next.injection.vector;
         next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:modelLookup.input.checked,
-          maxQueries:modelLookup.input.checked?settingNumber(lookupQueries.input,'单次最多查询项数',ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max):lookupLimits.maxQueries,
-          maxCalls:modelLookup.input.checked?settingNumber(lookupCalls.input,'每条回复最多调用次数',ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max):lookupLimits.maxCalls,
+          maxQueries:settingNumber(lookupQueries.input,'单次最多查询项数',ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max),
+          maxCalls:settingNumber(lookupCalls.input,'每条回复最多调用次数',ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max),
           maxHits:retrievalEnabled.input.checked||String(recallCount.input.value)!==String(cfg.retrieval.maxHits)
             ?settingNumber(recallCount.input,'最多参考记忆',1,10):cfg.retrieval.maxHits,
           maxSources:retrievalEnabled.input.checked||String(sourceCount.input.value)!==String(cfg.retrieval.maxSources)
