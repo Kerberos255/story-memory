@@ -40,37 +40,44 @@ export function summaryCorpus(memory,chat){
 }
 
 function excerpt(text,keyword){
-  // Locate the match on normalized text, then keep its window in the original
-  // paragraph so punctuation, case and full-width characters remain intact.
   const original=text.trim().replace(/\s+/g,' '), chars=[...original];
   if(chars.length<=MAX_EXCERPT)return original;
   let first=0;
   if(keyword){
-    const key=normalized(original),index=key.indexOf(keyword);
-    // With the usual one-to-one normalization this points directly to the
-    // phrase. If characters expand or compose, use the normalized window.
-    if(key.length!==original.length){
-      const points=[...key],at=[...key.slice(0,index)].length;
-      first=Math.max(0,at-50);
-      return (first?'…':'')+points.slice(first,first+MAX_EXCERPT).join('')+
-        (first+MAX_EXCERPT<points.length?'…':'');
+    // A single original grapheme can expand to several searchable characters
+    // (e.g. ㍿). Locate in normalized text, but slice only the saved summary.
+    const parts=[...new Intl.Segmenter().segment(original)];
+    const offsets=[];let searchable='',foldedLength=0;
+    for(const {segment,index} of parts){
+      offsets.push([foldedLength,index]);
+      const folded=segment.normalize('NFKC').replace(/\s+/g,' ');
+      searchable+=folded;
+      foldedLength+=folded.toLowerCase().length;
     }
-    first=Math.max(0,[...original.slice(0,index)].length-50);
+    const index=searchable.toLowerCase().indexOf(keyword);
+    if(index<0)return null;
+    const originalAt=offsets.findLast(([n])=>n<=index)?.[1]??0;
+    first=Math.max(0,[...original.slice(0,originalAt)].length-50);
   }
-  return (first?'…':'')+chars.slice(first,first+MAX_EXCERPT).join('')+
-    (first+MAX_EXCERPT<chars.length?'…':'');
+  const selected=chars.slice(first,first+MAX_EXCERPT).join('');
+  // With unusual Unicode expansion, never advertise a match the caller can't see.
+  if(keyword&&!normalized(selected).includes(keyword))return null;
+  return (first?'…':'')+selected+(first+MAX_EXCERPT<chars.length?'…':'');
 }
 
 export function lookupSummary(corpus,{keyword,start,end}){
-  let hit;
+  const candidates=[];
   for(const doc of corpus){
     // Do not return an aggregate spilling outside the requested range.
     if(start!==undefined&&(doc.start<start||doc.end>end))continue;
     if(keyword&&!normalized(doc.summary).includes(keyword))continue;
-    if(!hit||doc.level<hit.level||
-      (doc.level===hit.level&&(doc.end>hit.end||(doc.end===hit.end&&doc.start>hit.start))))hit=doc;
+    candidates.push(doc);
   }
-  if(!hit)return {结果:'当前分支没有匹配的有效摘要；不代表该事件没有发生。'};
-  return {结果:{摘要片段:excerpt(hit.summary,keyword),层级:hit.level,
-    ...(hit.start===hit.end?{来源楼层:hit.start}:{来源楼层范围:[hit.start,hit.end]})}};
+  candidates.sort((a,b)=>a.level-b.level||b.end-a.end||b.start-a.start);
+  for(const hit of candidates){
+    const text=excerpt(hit.summary,keyword);
+    if(text!==null)return {结果:{摘要片段:text,层级:hit.level,
+      ...(hit.start===hit.end?{来源楼层:hit.start}:{来源楼层范围:[hit.start,hit.end]})}};
+  }
+  return {结果:'当前分支没有可返回的匹配摘要；不代表该事件没有发生。'};
 }

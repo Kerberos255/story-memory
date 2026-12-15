@@ -145,7 +145,7 @@ export function createArchiveTool(getContext,getSettings,isStopping){
           kind:{type:'string',enum:['all',...Object.keys(kinds),'summary']},
           keyword:{type:'string',maxLength:60,description:'Summary only: short exact event phrase'},
           startFloor:{type:'integer',minimum:0,description:'Summary only: exact floor or first floor of a range'},
-          endFloor:{type:'integer',minimum:0,description:'Summary only: optional inclusive end, at most 200 floors'}},
+          endFloor:{type:'integer',minimum:0,description:'Summary only: optional inclusive end; the whole summary span must fit within at most 200 floors'}},
           additionalProperties:false}}},
         required:['queries'],additionalProperties:false},
       action,shouldRegister:()=>available()&&Boolean(turn)&&turn.calls<archiveLookupLimits(getSettings().retrieval).maxCalls,stealth:false});

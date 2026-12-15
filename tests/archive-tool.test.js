@@ -161,7 +161,7 @@ test('one batch mixes archive, keyword and inclusive floor lookups with one shar
   assert.equal(lookupArchiveBatch(memory,chat,memorySettings({retrieval:{maxQueries:2}}),q).单次最多,2);
   assert.equal(lookupArchiveBatch(memory,chat,cfg,[q[1],{...q[1],keyword:' 转交给阿乙 '}]).结果.length,1);
   assert.equal(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',startFloor:1}]).结果[0].结果.来源楼层,1);
-  assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'没发生的事'}]).结果[0].结果,/没有匹配/);
+  assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'没发生的事'}]).结果[0].结果,/没有.*匹配/);
 });
 
 test('summary lookup never searches originals/manual notes or stale floor/chapter ancestors',()=>{
@@ -172,26 +172,29 @@ test('summary lookup never searches originals/manual notes or stale floor/chapte
   m.manual.summaries=[{id:'manual:1',text:'手记专用密语'}];
   m.chapters=[
     {id:'c1',children:['floor:1'],level:1,summary:'章节独有短语'},
-    {id:'c2',children:['c1','floor:2'],level:2,summary:'高层独有短语'}
+    {id:'c2',children:['c1','floor:2'],level:2,summary:'高层独有短语。转交给阿乙。'},
+    {id:'other',children:['floor:2'],level:1,summary:'独立章节短语。'}
   ];
   const search=(q)=>lookupArchiveBatch(m,chat,cfg,[{kind:'summary',...q}]).结果[0].结果;
   assert.equal(search({keyword:'章节独有短语',startFloor:1}).来源楼层,1);
   assert.deepEqual(search({keyword:'高层独有短语'}).来源楼层范围,[1,2]);
-  assert.match(search({keyword:'高层独有短语',startFloor:2}),/没有匹配/);
-  assert.match(search({keyword:'原文专用密语'}),/没有匹配/);
-  assert.match(search({keyword:'手记专用密语'}),/没有匹配/);
+  assert.match(search({keyword:'高层独有短语',startFloor:2}),/没有.*匹配/);
+  assert.match(search({keyword:'原文专用密语'}),/没有.*匹配/);
+  assert.match(search({keyword:'手记专用密语'}),/没有.*匹配/);
+  assert.equal(search({keyword:'转交给阿乙',startFloor:1,endFloor:2}).层级,0);
   chat[1]={mes:'重抽后的新剧情。',swipe_id:1};
-  for(const keyword of ['银塔','章节独有短语','高层独有短语'])assert.match(search({keyword}),/没有匹配/);
+  for(const keyword of ['银塔','章节独有短语','高层独有短语'])assert.match(search({keyword}),/没有.*匹配/);
   assert.equal(search({keyword:'转交给阿乙'}).来源楼层,2);
+  assert.equal(search({keyword:'独立章节短语'}).层级,1);
 });
 
 test('summary range validates endpoints, recovers on sibling queries and clips around keyword',()=>{
   const chat=[{mes:'原文不发送'}];
-  const summary='前'.repeat(240)+'ＡＢＣ港打开'+'后'.repeat(240);
+  const summary='㍿'.repeat(65)+'前'.repeat(175)+'ＡＢＣ港打开'+'后'.repeat(240);
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary},chat[0].mes),userFingerprint(chat,0));
   const bad=[{kind:'summary',endFloor:2},{kind:'summary',startFloor:2,endFloor:1},
     {kind:'summary',startFloor:0,endFloor:200},{kind:'summary',startFloor:'0'}];
-  const batch=lookupArchiveBatch(memory,chat,cfg,[...bad,{kind:'summary',keyword:'abc港'}]).结果;
+  const batch=lookupArchiveBatch(memory,chat,cfg,[...bad,{kind:'summary',keyword:'abc港',startFloor:0,endFloor:199}]).结果;
   batch.slice(0,4).forEach(q=>assert.match(q.结果,/有效楼层/));
   const clip=batch[4].结果.摘要片段;
   assert.match(clip,/ＡＢＣ港打开/);
