@@ -1,3 +1,4 @@
+import {knowledgePreviewRoles,knowledgePreviewRows} from './knowledge-preview.js';
 import {chatScopeKey} from './chat-scope.js';
 import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,storyLocationState,isClosedPlanStatus,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
@@ -654,7 +655,7 @@ export function mountUI(api){
       if(!visible.length&&(!isFloor||term)){
         const requested=exact?Number(exact[1]):null;
         const msg=requested===null?null:ctx?.chat?.[requested];
-        timelineRegion.append(el('p','sm-help',!isFloor?'还没有分层回顾。':msg&&!msg.is_user&&(!msg.is_system||msg.extra?.story_memory_hidden)
+        timelineRegion.append(el('p','sm-help',!isFloor?'还没有分层回顾。':messageFingerprint(msg)
           ?'#'+requested+' 没有可显示的摘要，可查看整理进度或已删除／跳过的摘要。':'未找到匹配的剧情摘要。'));
       }
       if(rows.length>size||start>0){
@@ -1635,6 +1636,63 @@ export function mountUI(api){
     });
     close.focus?.();
   }
+  function characterKnowledgeDisclosure(){
+    const panel=el('details','sm-injection-raw sm-knowledge-preview');
+    panel.append(disclosureHeading('角色知情预览'));
+    const inside=el('div','sm-knowledge-preview-content');
+    panel.append(inside);
+    panel.addEventListener('toggle',()=>{
+      if(!panel.open||inside.childElementCount)return;
+      const ctx=api.context(),chat=ctx?.chat||[];
+      const roles=knowledgePreviewRoles(deriveState(api.memory(),chat));
+      inside.append(el('p','sm-help','只供查看，不影响发送。未记录不等于不知情。'));
+      if(!roles.length){
+        inside.append(el('p','sm-knowledge-preview-empty','还没有角色档案。整理出人物后，就能在这里按角色查看。'));
+        return;
+      }
+      const picker=el('select','sm-input sm-select');
+      picker.id='sm-knowledge-role';
+      const caption=el('label','sm-field-label','选择角色');caption.htmlFor=picker.id;
+      const placeholder=el('option','','请选择角色');placeholder.value='';placeholder.disabled=true;
+      picker.append(placeholder);
+      for(const {id,name,ambiguous} of roles){
+        const opt=el('option','',name+(ambiguous?'（身份待核对）':''));
+        opt.value=id;picker.append(opt);
+      }
+      picker.value='';
+      const results=el('div','sm-knowledge-preview-results');
+      const status=el('p','sm-knowledge-preview-empty');status.setAttribute('role','status');
+      const list=el('ul','sm-knowledge-preview-list');
+      const chunkSize=12;
+      let rows=[],visible=0;
+      const more=button('显示更多',()=>appendRows(),'sm-btn sm-btn-sm');
+      more.hidden=true;
+      function appendRows(){
+        for(const row of rows.slice(visible,visible+chunkSize)){
+          const item=el('li','sm-knowledge-preview-row');
+          const meta=[row.stance,...(row.stance==='听说'?[]:[row.source]),
+            ...(row.floor===null?[]:['#'+row.floor]),...(row.verified?[]:['来源待核对'])];
+          item.append(el('p','',row.fact),el('span','sm-record-state',meta.join(' · ')));
+          list.append(item);
+        }
+        visible+=chunkSize;
+        more.hidden=visible>=rows.length;
+        if(more.hidden&&shadow.activeElement===more)status.focus();
+      }
+      status.tabIndex=-1;
+      picker.addEventListener('change',()=>{
+        const selected=roles.find(role=>role.id===picker.value);
+        rows=knowledgePreviewRows(selected,chat);
+        visible=0;list.replaceChildren();
+        status.textContent=selected?.ambiguous?'这个角色有同名或身份冲突。先在角色档案核对，再查看知情记录。':
+          rows.length?'已记录 '+rows.length+' 条':'暂时没有这个角色的知情记录。';
+        appendRows();
+      });
+      results.append(status,list,more);
+      inside.append(caption,picker,results);
+    });
+    return panel;
+  }
   function openInjectionPreview(trigger,previewSettings=null){
     clearSaveToast();closeRecordModal(false);
     recordReturnFocus=trigger||null;
@@ -1676,7 +1734,7 @@ export function mountUI(api){
     breakdownHead.append(breakdownTitle,svg('chevron'));
     const rows=el('div','sm-injection-breakdown-list');
     breakdown.append(breakdownHead,rows);
-    content.append(explanation,metricLabel,metrics,budget,breakdown,raw);
+    content.append(explanation,metricLabel,metrics,budget,breakdown,raw,characterKnowledgeDisclosure());
     let showSnapshot=false,simulated=result,previewEpoch=0,previewReady=false,previewFailed=false;
     const update=()=>{
       const epoch=++previewEpoch;

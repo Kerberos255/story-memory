@@ -1,5 +1,5 @@
 // Minimal ST-proxied OpenAI compatible client. Never log headers, keys, or story text.
-import {floorUserMessages,leafValid,deriveState,summaryTimeoutSeconds,namedEntityMatcher} from './core.js';
+import {floorUserMessages,isArchivePreamble,leafValid,deriveState,summaryTimeoutSeconds,namedEntityMatcher} from './core.js';
 const HOP=new Set(['host','connection','cookie','set-cookie','content-length','transfer-encoding','proxy-authorization','proxy-authenticate','origin','referer','authorization','x-api-key','api-key','x-auth-token','x-goog-api-key']);
 export class ApiFault extends Error {
   constructor(message,status=0,code='api_error'){super(message);this.name='ApiFault';this.status=status;this.code=code;}
@@ -399,7 +399,7 @@ export function effectiveChapterPrompt(settings,kind='chapter') {
 }
 export function buildSummaryMessages(index,chat,memory,settings,sourceOverride=null){
   const msg=chat[index];
-  if(!msg||msg.is_user||(msg.is_system&&!msg.extra?.story_memory_hidden)||!msg.mes?.trim())throw new ApiFault('楼层不是有效 AI 剧情');
+  if(!msg||msg.is_user||isArchivePreamble(msg)||(msg.is_system&&!msg.extra?.story_memory_hidden)||!msg.mes?.trim())throw new ApiFault('楼层不是有效 AI 剧情');
   const preceding=floorUserMessages(chat,index).map(u=>String(u.mes||'')).join('\n\n');
   const prior=Object.keys(memory.leaves||{}).map(Number).filter(i=>i<index&&leafValid(memory,chat,i)).sort((a,b)=>a-b).slice(-3).map(i=>memory.leaves[i]?.summary||'').join('\n').slice(-3500);
   // Automatic multi-request processing passes a complete, ordered source segment.

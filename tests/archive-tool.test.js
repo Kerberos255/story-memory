@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ARCHIVE_TOOL as tool,archiveLookupAvailability,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
-import {META_KEY,commitLeaf,correctEntity,defaultSettings,deriveState,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
+import {META_KEY,commitLeaf,correctEntity,defaultSettings,deriveState,floorUserMessages,freshMemory,isArchivePreamble,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
 
 const cfg=defaultSettings();
 function fixture(){
@@ -45,6 +45,65 @@ test('chat lookup receipts do not become floors or sever the paired user prompt'
   assert.deepEqual(floorUserMessages(chat,2),[user]);
   assert.deepEqual(pendingFloors(freshMemory(),chat),[2]);
   assert.equal(userFingerprint(chat,2),userFingerprint([user,reply],1));
+});
+
+function preambleFixture(){
+  const user={is_user:true,mes:'钥匙呢？'};
+  const old={mes:'这是先前已经结束的一楼。'};
+  const chat=[old,user];
+  let def;
+  const settings=memorySettings({retrieval:{modelLookup:true,maxCalls:3}});
+  const ctx={chat,chatMetadata:{},getCurrentChatId:()=> 'chat',isToolCallingSupported:()=>true,
+    eventTypes:{TOOL_CALLS_PERFORMED:'performed'},registerFunctionTool:d=>def=d};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);c.register(ctx);
+  const capture=(type='normal')=>{c.begin(type);c.capturePreambleBoundary(type);};
+  const run=()=>def.action({queries:[{name:'钥匙'}]});
+  const receipt=(names=[tool])=>{
+    const inv=names.map(name=>({name})),row={is_system:true,extra:{tool_invocations:inv}};
+    ctx.chat.push(row);c.performed(inv);return row;
+  };
+  return {c,ctx,chat,user,old,capture,run,receipt};
+}
+
+test('marks only a live, appended lookup preamble and reconnects the final floor to the user',()=>{
+  const {c,chat,user,capture,run,receipt}=preambleFixture();
+  capture();
+  const preamble={mes:'她擦去门上的灰。',swipe_id:0,extra:{hostFlag:true}};
+  chat.push(preamble);run();const toolRow=receipt([tool,'another']);
+  capture();
+  const placeholder={mes:'...'};chat.push(placeholder);run();receipt();
+  chat.push({mes:'她在门旁找到钥匙。'});
+  assert.deepEqual(pendingFloors(freshMemory(),chat),[0,6]);
+  assert.deepEqual(floorUserMessages(chat,6),[user]);
+  assert.equal(messageFingerprint(preamble),'');
+  assert.equal(preamble.extra.hostFlag,true);
+  assert.equal(preamble.mes,'她擦去门上的灰。');
+  assert.ok(isArchivePreamble(JSON.parse(JSON.stringify(preamble))));
+  c.clear();
+  const outgoing=chat.slice();c.filterPrompt(outgoing,'normal');
+  assert.ok(outgoing.includes(preamble));
+  assert.ok(!outgoing.includes(placeholder));
+  assert.deepEqual(outgoing.find(row=>row.extra?.tool_invocations)?.extra.tool_invocations,[{name:'another'}]);
+  assert.equal(toolRow.extra.tool_invocations.length,2);
+  assert.equal(chat[4].mes,'...');
+  for(const changed of [{...preamble,mes:'用户改写的开头。'},{...preamble,swipe_id:1}]){
+    assert.ok(!isArchivePreamble(changed));
+    assert.ok(messageFingerprint(changed));
+  }
+});
+
+test('never marks older chat, pure-tool previous row, foreign tools or an uncertain generation boundary',()=>{
+  for(const mode of ['pure','foreign','switch','insert','swipe','unexecuted']){
+    const {ctx,chat,old,capture,run,receipt}=preambleFixture();
+    const draft={mes:'要保留。'};
+    capture(mode==='swipe'?'swipe':'normal');
+    if(mode!=='pure')chat.push(draft);
+    if(mode==='insert')chat.push({mes:'另一个插件插入了普通消息。'});
+    if(mode!=='unexecuted')run();
+    if(mode==='switch'){ctx.chatMetadata={};ctx.chat=[...chat];}
+    receipt(mode==='foreign'?['unrelated']:undefined);
+    for(const row of [old,draft])assert.ok(!isArchivePreamble(row),mode);
+  }
 });
 
 test('batch accepts fewer than the maximum, caps oversized requests and deduplicates exact names',()=>{

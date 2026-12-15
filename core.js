@@ -76,7 +76,7 @@ export function hashText(text) {
   return (h>>>0).toString(16).padStart(8,'0');
 }
 const messageFingerprints=new WeakMap();
-export function messageFingerprint(message) {
+function rawMessageFingerprint(message) {
   if(!message || message.is_user || (message.is_system&&!message.extra?.story_memory_hidden)) return '';
   const text=String(message.mes||''),swipe=String(message.swipe_id??0);
   const cached=messageFingerprints.get(message);
@@ -85,11 +85,23 @@ export function messageFingerprint(message) {
   messageFingerprints.set(message,{text,swipe,fingerprint});
   return fingerprint;
 }
+// A marker is valid only for the exact text and swipe seen during our tool call.
+export function isArchivePreamble(message){
+  const marker=message?.extra?.story_memory_tool_preamble;
+  return typeof marker==='string'&&marker!==''&&marker===rawMessageFingerprint(message);
+}
+export function markArchivePreamble(message){
+  const fingerprint=rawMessageFingerprint(message);
+  if(fingerprint)(message.extra??={}).story_memory_tool_preamble=fingerprint;
+}
+export function messageFingerprint(message){
+  return isArchivePreamble(message)?'':rawMessageFingerprint(message);
+}
 export function floorUserMessages(chat,index){
   const users=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
-    if(m?.is_system&&m.extra?.tool_invocations?.some?.(x=>x?.name==='story_memory_lookup'))continue;
+    if(isArchivePreamble(m)||(m?.is_system&&m.extra?.tool_invocations?.some?.(x=>x?.name==='story_memory_lookup')))continue;
     if(!m?.is_user || (m.is_system&&!m.extra?.story_memory_hidden))break;
     users.unshift(m);
   }
