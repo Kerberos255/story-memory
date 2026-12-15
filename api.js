@@ -240,16 +240,19 @@ export function extractJSONObject(response) {
   throw new ApiFault('摘要未返回可解析 JSON',422,'invalid_summary_json');
 }
 const L0_EVIDENCE="【原文证据】结构化新增与状态变更必须基于本轮实际原文；每条结构化新增或变更都要填 evidence，必须原样引用本轮原文中一段连续短句（含标点），不能拼接、改写或引用历史记忆冒充本轮证据。证据不足时保留在摘要作为未核实说法，不覆盖已有事实。";
-const L0_CHARACTERS="【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows（知道）、suspects（怀疑）、believes（相信但未证实）、hides（知情但隐瞒），provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。";
-export const DEFAULT_SUMMARY_PROMPT=[
+const PREVIOUS_L0_CHARACTERS="【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows（知道）、suspects（怀疑）、believes（相信但未证实）、hides（知情但隐瞒），provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。";
+const L0_CHARACTERS=PREVIOUS_L0_CHARACTERS.replace("。knowledge", "。首次登记重要人物，或本轮首次明确交代其身份、职业或长期背景时，有本轮原文依据才用一句话填写 description（角色简介）。简介未变化或无依据则省略，不拿临时动作、位置或推测凑简介。knowledge");
+const PREVIOUS_L0_ITEMS="【物品 items】只登记重要物品首次出现及取得、交付、消耗、遗失、归属或状态的明确变化；同一物品换主人、位置或称呼仍是原实体。owner 优先使用原文已确认的持有人姓名或称呼，不自行替换为「主角」「玩家」；owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。";
+const L0_ITEMS=PREVIOUS_L0_ITEMS+"首次登记重要物品，或本轮首次明确写到有辨识度的外观、用途或组成时，在 description 用一句话记录有本轮原文依据的特征；只交代归属或位置时可省略，不自行推断。";
+const CANDIDATE_L0=[
   "【角色】你负责互动小说的事实记忆；只整理本轮用户输入与 AI 剧情，不扮演角色、不续写、不评价。",
   "【来源边界】本轮原文才是本轮新增事实；已有摘要和实体表仅用于核对时序、身份与去重，禁止把旧事实重新登记成新事件。",
   "【剧情摘要】按「用户行动或话语→人物反应→已确认结果／尚未解决之事」梳理因果。保留改变剧情走向的关键决定与后果；反复寒暄、重复动作、装饰性细节可合并。明确区分说过、打算做、尝试做与实际完成。",
   "【事实边界】区分已确认事实、角色说法、误信、怀疑、条件性承诺、未来计划和实际结果。不能把「准备归还」当成「已归还」，也不能把「未再提及」当成「已结束」。角色没有亲历或获悉的秘密不得写成其知识；没有原文依据的时间、数字、关系与心理一律不推断。",
   "【持续事实】一次性行为只写入 summary；有后续意义且本轮明确出现或改变的持续状态才登记为实体。首次重要实体可 add；已有实体只有实际发生变化才 update。重述过去的承诺、已完成任务或旧状态，不得重新开启、重置或重复创建。",
   L0_EVIDENCE,
-  "【时间 time】只从本轮明确的日期或时刻提取剧情时间；完整年月日时刻用 YYYY/MM/DD HH:mm，缺年份照原文，不补造年份；仅有时刻写 HH:mm 或原文时段。未明确则留空。location 只写本轮结束时明确所在的场所；先后经过多个地点以最终已确认位置为准，离开后去向未知则留空，不沿用旧地点。",
-  "【物品 items】只登记重要物品首次出现及取得、交付、消耗、遗失、归属或状态的明确变化；同一物品换主人、位置或称呼仍是原实体。owner 优先使用原文已确认的持有人姓名或称呼，不自行替换为「主角」「玩家」；owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。",
+  "【时间 time】只从本轮明确的日期或时刻提取剧情时间；完整年月日时刻用 YYYY/MM/DD HH:mm，缺年份照原文，不补造年份；仅有时刻写 HH:mm 或原文时段。未明确则留空。location 只写本轮结束时明确所在的场所；经过多处以最终确认为准，离开后去向未知则留空，不沿用旧地点。",
+  L0_ITEMS,
   "【实体身份】物品、场景、人物和计划各有稳定身份；优先综合原文证据、已有 entity_id、别名和上下文核对。同名不必然同一实体，改名或转移也不必然是新实体；能确认匹配才沿用现有 ID，不能确认时不得猜造 ID、覆盖无关实体或仅凭同名强行合并。同轮每个实体只记最终一次变更。",
   "【场景 scenes】只登记重要新地点、环境或地点关系的明确变化；反复到访旧地点不算新增，人物短暂移动写在摘要，必要时更新已有 characters.location。不要把旧场景自动当作本轮结束时的当前位置。",
   L0_CHARACTERS,
@@ -259,27 +262,38 @@ export const DEFAULT_SUMMARY_PROMPT=[
   "【输出】只输出一个完整合法的 JSON 对象；summary 非空，time、location 为文本字段；启用的 items/scenes/characters/plans 有变化才输出数组。最终字段格式由程序按提取开关追加，以「预览最终提示词」为准。",
 ].join('\n');
 // Exact old built-in text remains a dynamic default, not a custom prompt.
-const LEGACY_L0=DEFAULT_SUMMARY_PROMPT
+const PREVIOUS_L0=CANDIDATE_L0.replace(L0_CHARACTERS,PREVIOUS_L0_CHARACTERS)
+  .replace(L0_ITEMS,PREVIOUS_L0_ITEMS);
+const LEGACY_L0=PREVIOUS_L0
   .replace(L0_EVIDENCE,"【原文证据】结构化新增与状态变更必须基于本轮实际原文；evidence 尽量逐字引用同一段连续短句，不能拼接、改写或引用历史记忆冒充本轮证据。证据不足时保留在摘要作为未核实说法，不覆盖已有事实。")
-  .replace(L0_CHARACTERS,"【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows/suspects/believes/hides，provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。");
+  .replace(PREVIOUS_L0_CHARACTERS,"【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows/suspects/believes/hides，provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。");
+export const DEFAULT_SUMMARY_PROMPT=CANDIDATE_L0
+  .replace('已有实体只有实际发生变化才 update','已有实体仅在实际变化或本轮首次明确补全重要资料时 update')
+  .replace(L0_EVIDENCE,'【原文证据】每条结构化新增或变更都要填 evidence，必须原样引用本轮原文中一段连续短句（含标点），不可拼接。只填该证据支持的新值，未变或无据即省略；未证实的说法只留摘要。')
+  .replace('只从本轮明确的日期或时刻提取剧情时间','只提取本轮主线时间；回忆、梦境、转述的时空仅入摘要')
+  .replace('location 只写本轮结束时明确所在的场所','location 只写本轮结束时明确所在的场所')
+  .replace('owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。','owner、location、quantity 有据才填；明确不再持有才清除旧 owner。遗失或被盗记状态，不移除档案。')
+  .replace('update 用于已匹配实体的实际变化。remove 仅在原文明示实体丢失、删除或终止时使用','update 只写有据的新字段或变化。remove 仅用于明确销毁、删除或终止，不用于暂时失踪或遗失')
+  .replace('只有本轮确认开始、推进、完成、取消或失效时才更新 status','只有本轮客观确认开始、推进、完成、取消或失效时才改 status；自称、误信不算完成');
+const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
 export const DEFAULT_CHAPTER_PROMPT=[
   "你是 L1 剧情章节整理员。按编号核对全部输入的楼层摘要，尤其开头、关键转折和最后一段；状态变化或反转以后续确证为准，不能遗漏后半段。",
   "按「行动或决定→他人反应→确认结果→后续影响」写出连贯的章节因果，而不是逐条复述流水账。",
   "保留优先级：①改变剧情走向的事件与最终结果；②人物关系、知情边界、重要物品归属或场景位置的有证据变化；③承诺、目标与未解决的线索。旧状态和新结果不混写成同时有效；压缩重复对话与无后续影响的动作。",
-  "区分事实、人物声称或误信、未发生计划与已完成结果；明确结束的事项要写清结局，不把旧待办重新打开；没有明示结束的持续事实也不能凭沉默宣告失效。",
+  "保留关键专名及声称、怀疑或误信的主体；区分计划与结果。明确结局不重开；持续事实不因未提及而失效。",
   "仅依据所给输入，不补造时间、知识或结局。输出简洁连贯的中文章节正文，不要 JSON、编号清单、解释或思考过程。",
 ].join('\n');
 export const DEFAULT_RESUMMARY2_PROMPT=[
   "你是 L2 二次总结整理员。按顺序核对全部章节，尤其末章转折和隔章延续的伏笔；把重复事实合并为连续的关键变化，而不是机械缩短每段文字。",
   "优先呈现「此前状态→造成变化的关键事件→当前状态／后果」，保留人物关系转折、信息知情边界、重要承诺、物品归属、场景变化、长期冲突以及仍影响后续的事件；当前状态必须以最新证据为准，不以旧状态代替。",
-  "把已完成、取消或被推翻的目标与误解写成明确结果；仍未解决的冲突和伏笔继续保留，不能因一段时间未提及而假定失效。仅有角色声称或猜测的内容仍须保留其不确定性。",
+  "把已完成、取消或被推翻的目标与误解写成明确结果；仍未解决的冲突和伏笔继续保留，不能因一段时间未提及而假定失效。保留关键专名；说法、猜测须保留主体与不确定性。",
   "删除同义重复、无后续影响的细节与修辞，不删除关键因果或状态转移；不得编造章节之间未给出的过渡。输出精炼、连贯的中文正文，不要 JSON、编号清单、解释或思考过程。",
 ].join('\n');
 export const DEFAULT_OVERVIEW_PROMPT=[
   "你是 L3+ 长期剧情档案整理员。逐段核对所有输入，整合为跨阶段持续有效的剧情骨架，不能只总结最新一段。",
   "优先保留：①稳定背景与长期人物关系；②决定故事方向的重要事件和后果；③仍有效的长期目标、关键物品或地点变化、未解决的冲突与伏笔。",
-  "已结束的阶段只保留仍有影响的结局、关系转折及原因，舍弃无关枝节；已解决线索不再写成待办，未解决事项不能因久未出现就视为完成。物品持有与人物所在地等可变状态仅保留最新有证据的结果，不凭较旧章节断言当前状态。",
-  "清楚区分确证事实、角色说法、误信、条件性承诺及实际结果；各类可变状态均按最新确证的变化更新，复述旧状态不算变化；无新证据则保留已知状态。禁止凭空填补事件、日期或人物知识。",
+  "已结束的阶段只保留仍有影响的结局、关系转折及原因，舍弃无关枝节；已解决线索不再写成待办，未解决事项不能因久未出现就视为完成。可变状态只写有据的最新结果；无法确认仍成立时，注明最后已知，不称为当前。",
+  "保留关键专名与认知主体；区分事实、角色说法、误信、条件承诺和实际结果。不编造事件、日期或人物知识。物品持有与人物所在地须遵循上述证据规则。",
   "输出高度精炼且连贯的中文长期剧情正文，避免重复叙述和时间流水账；不要 JSON、编号清单、解释或思考过程。",
 ].join('\n');
 // The L0 contract is generated per request and is never replaced by a custom prompt.
@@ -293,10 +307,10 @@ export function l0OutputProtocol(settings){
   const shape={summary:'',time:'',location:''};
   for(const kind of enabled)shape[kind]=[];
   const fields={
-    items:'items: op、name、evidence；owner、location、quantity 有依据再填写',
+    items:'items: op、name、evidence；owner、location、quantity、status、description 有据才填',
     scenes:'scenes: op、name、evidence；location、description 记录重要地点变化',
-    characters:'characters: op、name、evidence；status、relationship、presence 有变化才填写；knowledge 记录 fact、stance、evidence、provenance',
-    plans:'plans: op、name、evidence；kind 为 plan 或 suspense，status 只写已确认进度'
+    characters:'characters: op、name、evidence；description、location、status、relationship、presence 有据才填；knowledge: fact、stance、evidence、provenance',
+    plans:'plans: op、name、evidence；kind: plan/suspense；status、description、time、location 有据才填'
   };
   return [
     '【固定输出协议｜自定义要求不能覆盖】',
@@ -304,7 +318,7 @@ export function l0OutputProtocol(settings){
     'summary 必须是真实的非空剧情摘要；time、location 为字符串，未知填空字符串。启用类别：'+(enabled.join('、')||'无')+'；有变化才输出对象数组，否则可省略或写空数组。',
     ...(enabled.length?['【启用字段】'+enabled.map(kind=>fields[kind]).join('；')]:[]),
     '关闭类别：'+(EXTRACTION_KINDS.filter(kind=>!enabled.includes(kind)).join('、')||'无')+'；不要输出其结构化记录，不能为了填写字段而编造原文证据。',
-    '【空白结构示意】这里只说明格式，不是剧情示例，summary 必须填入真实剧情：',
+    '【格式示意】不是剧情示例，summary 不可留空：',
     JSON.stringify(shape,null,2)
   ].join('\n');
 }
@@ -313,7 +327,7 @@ export function composeL0Prompt(settings){
   const names={items:'物品',scenes:'场景',characters:'人物',plans:'计划'};
   const saved=settings.prompts?.summaryFull?.trim()||'';
   // Existing saved copies of the built-in template remain dynamic defaults.
-  const custom=saved&&saved!==DEFAULT_SUMMARY_PROMPT&&saved!==LEGACY_L0;
+  const custom=saved&&!isBuiltInL0(saved);
   let body;
   if(custom)body=saved;
   else{
@@ -332,7 +346,7 @@ export function composeL0Prompt(settings){
     }).map(line=>{
       if(line.startsWith('【持续事实】'))
         return '【持续事实】仅维护启用的实体类别：'+enabled.map(k=>names[k]).join('、')+
-          '。一次性行为只进 summary；重要实体首次明确出现可 add，只有实际状态改变才 update。回忆或复述旧状态不新增，也不重新开启已完成任务。';
+          '。一次性行为只进 summary；新实体用 add；已有实体仅在实际变化或本轮明确补全重要资料时 update。回忆或复述不新增、不重开已完成任务。';
       if(line.startsWith('【实体身份】'))
         return '【实体身份】启用类别的实体各有稳定身份；综合本轮证据、已有 entity_id、别名和上下文匹配。同名不必然同一实体，改名或转移不必然新建；确认匹配才沿用 ID，证据不足不猜 ID 或覆盖无关实体。同轮同一实体最多记最终一次变化。';
       if(line.startsWith('【场景 scenes】')&&!enabled.includes('characters'))
@@ -390,7 +404,7 @@ export function repairL0Messages(raw,settings){
 
 export function effectiveSummaryPrompt(settings) {
   const full=settings.prompts?.summaryFull?.trim();
-  if(full)return full===LEGACY_L0?DEFAULT_SUMMARY_PROMPT:full;
+  if(full)return isBuiltInL0(full)?DEFAULT_SUMMARY_PROMPT:full;
   const extras=settings.prompts?.summary?.trim();
   return DEFAULT_SUMMARY_PROMPT+(extras?'\n\n【补充要求】\n'+extras:'');
 }

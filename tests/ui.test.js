@@ -602,7 +602,7 @@ test('history search settings are simple, editable and retain defaults',()=>with
   ui.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
-  const heading=walk(dialog).find(x=>x.textContent==='历史检索');
+  const heading=walk(dialog).find(x=>x.textContent==='启用历史检索');
   assert.ok(heading);
   const toggle=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
   assert.ok(toggle);
@@ -660,14 +660,20 @@ test('memory retrieval groups historical and semantic search while hiding vector
  const sections=walk(retrieval).filter(x=>x.className==='sm-memory-search-section');
  assert.equal(sections.length,3);
  assert.deepEqual(sections.map(x=>walk(x).find(y=>y.tag==='strong')?.textContent),
-   ['历史检索','语义检索','工具检索']);
+   ['启用历史检索','启用语义检索','启用工具检索']);
  const historyToggle=find(sections[0],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
  const semanticToggle=find(sections[1],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用语义检索'));
  const lookupToggle=find(sections[2],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用工具检索'));
  assert.equal(find(lookupToggle,x=>x.tag==='input').checked,false);
  const lookupCost=find(sections[2],x=>x.id==='sm-tool-lookup-cost');
  assert.equal(lookupCost?.textContent,'只有 AI 用到查档时，才会多发一次主模型请求。');
- assert.equal(find(lookupToggle,x=>x.tag==='input').getAttribute('aria-describedby'),'sm-tool-lookup-cost sm-tool-lookup-status');
+ assert.match(find(lookupToggle,x=>x.tag==='input').getAttribute('aria-describedby'),
+   /^sm-switch-help-\d+ sm-tool-lookup-cost sm-tool-lookup-status$/);
+ assert.equal(lookupCost.parent.className,'sm-switch-copy');
+ for(const toggle of [historyToggle,semanticToggle,lookupToggle]){
+   assert.equal(toggle.parent.children[0],toggle,'the setting row is the section heading');
+   assert.ok(find(toggle,x=>x.className==='sm-switch-copy').children.some(x=>x.tag==='small'));
+ }
  assert.ok(historyToggle&&semanticToggle,'each search mode has an independent toggle');
  assert.equal(find(historyToggle,x=>x.tag==='input').checked,true);
  assert.equal(find(semanticToggle,x=>x.tag==='input').checked,false);
@@ -675,14 +681,23 @@ test('memory retrieval groups historical and semantic search while hiding vector
  assert.ok(config,'vector API settings are inside memory retrieval');
  assert.equal(config.tag,'details');
  assert.equal(config.open,false,'technical settings are collapsed by default');
+ assert.equal(config.hidden,true,'disabled semantic retrieval hides its configuration');
  assert.equal(config.parent,sections[1]);
  const toolConfig=find(sections[2],x=>x.className==='sm-memory-retrieval-config');
  assert.equal(toolConfig.open,false,'tool limits are collapsed by default');
+ assert.equal(toolConfig.hidden,true,'disabled tool retrieval hides its configuration');
  assert.equal(toolConfig.children[0].tag,'summary');
  assert.ok(walk(toolConfig).some(x=>x.textContent==='工具检索配置'));
  assert.deepEqual(walk(toolConfig).filter(x=>x.tag==='input').map(x=>x.value),['5','1']);
- assert.ok(walk(toolConfig).filter(x=>x.tag==='input').every(x=>!x.disabled),'preconfigure without enabling');
+ assert.ok(walk(toolConfig).filter(x=>x.tag==='input').every(x=>!x.disabled),'hidden inputs retain their values');
 
+ for(const [row,disclosure] of [[semanticToggle,config],[lookupToggle,toolConfig]]){
+   const input=find(row,x=>x.tag==='input');
+   input.checked=true;input.fire('change');
+   assert.equal(disclosure.hidden,false);
+   input.checked=false;input.fire('change');
+   assert.equal(disclosure.hidden,true);
+ }
  assert.equal(config.children[0].tag,'summary');
  assert.ok(walk(config).some(x=>x.textContent==='向量模型配置'));
  assert.ok(walk(config).some(x=>x.textContent==='Embedding API 密钥'));
@@ -709,7 +724,8 @@ test('memory retrieval groups historical and semantic search while hiding vector
  assert.ok(!Object.hasOwn(saved.injection,'retrieval'));
  assert.ok(!Object.hasOwn(saved.injection,'vector'));
  const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
- assert.match(css,/\.sm-memory-search-section\{display:grid;gap:12px/);
+ assert.match(css,/\.sm-memory-search-section,\.sm-summary-options\{display:grid;min-width:0;\s*border:1px solid var\(--edge-strong\)/);
+ assert.match(css,/:is\(\.sm-memory-search-section,\.sm-summary-options\)>\.sm-switch-row\{\s*border:0/);
  assert.match(css,/\.sm-memory-retrieval-config\{min-width:0;/);
  assert.match(css,/\.sm-memory-retrieval-config-body\{--sm-retrieval-gap:14px;display:grid;gap:var\(--sm-retrieval-gap\)/);
  assert.match(css,/\.sm-vector-rerank\{[^}]*padding-top:var\(--sm-retrieval-gap\)/);
@@ -1296,9 +1312,9 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
   const ctx={chat,getCurrentChatId:()=> 'entity-layout-all'};
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
     summary:'记下四类实体',
-    items:[{op:'add',name:'银钥匙',location:'口袋'},{op:'add',name:'铜钥匙'}],
+    items:[{op:'add',name:'银钥匙',location:'口袋'},{op:'add',name:'铜钥匙',description:'钥匙柄有一道刻痕。'}],
     scenes:[{op:'add',name:'广场',location:'城内'},{op:'add',name:'花园'}],
-    characters:[{op:'add',name:'守卫',status:'受伤'},{op:'add',name:'旅人'}],
+    characters:[{op:'add',name:'守卫',status:'受伤'},{op:'add',name:'旅人',description:'往返北境的邮差。'}],
     plans:[{op:'add',name:'找回钥匙',description:'钥匙已经找回。',status:'已完成',location:'广场',time:'上午'},
       {op:'add',name:'修复城门',status:'进行中'}]
   }));
@@ -1310,6 +1326,11 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
   for(const page of ['物品','场景','角色','计划']){
     selectPage(page);
     const current=find(dialog,x=>x.className?.startsWith('sm-record-list'));
+    assert.equal(find(dialog,x=>x.tag==='h3'&&['物品清单','场景档案','角色档案'].includes(x.textContent)),undefined);
+    const columns=find(current,x=>x.className==='sm-inventory-head');
+    if(page==='物品')assert.deepEqual(columns.children.map(x=>x.textContent),['名称','归属 · 位置','状态']);
+    else assert.equal(columns,undefined);
+
     const card=find(current,x=>x.className==='sm-record');
     assert.ok(card,page+' needs a record card');
     assert.equal(find(card,x=>x.className==='sm-entity-drawer-root'),undefined);
@@ -1325,14 +1346,19 @@ test('plans, items, scenes and characters share tidy metadata and closed utility
      assert.equal(panel.parent.hidden,false);
      assert.ok(walk(details).every(x=>x.className!=='sm-entity-hint'||x.parent?.className==='sm-entity-merge-content'));
   }
+  selectPage('物品');
+  const itemCard=name=>find(dialog,x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent===name));
+  assert.equal(find(itemCard('银钥匙'),x=>x.textContent==='暂无详情'),undefined);
+  assert.ok(find(itemCard('铜钥匙'),x=>x.textContent==='钥匙柄有一道刻痕。'));
+  selectPage('角色');
+  const roleCard=name=>find(dialog,x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent===name));
+  assert.equal(find(roleCard('守卫'),x=>x.textContent==='暂无详情'),undefined);
+  assert.ok(find(roleCard('旅人'),x=>x.textContent==='往返北境的邮差。'));
   selectPage('计划');
   const planCard=walk(dialog).find(x=>x.className==='sm-record'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent==='找回钥匙'));
-  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='未记录结局'));
-  assert.ok(walk(dialog).some(x=>x.tag==='h3'&&x.textContent==='已结束'));
+  assert.ok(!walk(dialog).some(x=>x.tag==='h3'&&['未记录结局','已结束'].includes(x.textContent)));
   assert.ok(find(planCard,x=>x.className?.includes('sm-collection-secondary')&&x.textContent==='上午 · 广场'));
-  const status=find(planCard,x=>x.className?.startsWith('sm-record-status'));
-  assert.equal(status?.textContent,'已完成');
-  assert.ok(status.className.includes('is-complete'));
+  assert.equal(find(planCard,x=>x.className?.startsWith('sm-record-status')),undefined);
   const description=find(planCard,x=>x.className==='sm-record-text');
   assert.equal(description?.textContent,'钥匙已经找回。');
   assert.equal(find(planCard,x=>x.className==='sm-entity-facts'),undefined,'collapsed time/location are not repeated');
@@ -1701,12 +1727,15 @@ test('history count inputs disable with retrieval without erasing their saved va
   const a=find(retrieval,x=>x.className==='sm-field'&&walk(x).some(y=>y.textContent==='最多参考记忆'));
   const b=find(retrieval,x=>x.className==='sm-field'&&walk(x).some(y=>y.textContent==='最多补充原文'));
   const ai=find(a,x=>x.tag==='input'),bi=find(b,x=>x.tag==='input');
+  assert.equal(a.parent.hidden,true);
   assert.equal(ai.disabled,true);assert.equal(bi.disabled,true);
   assert.equal(ai.value,'7');assert.equal(bi.value,'2');
   toggle.checked=true;toggle.fire('change');
+  assert.equal(a.parent.hidden,false);
   assert.equal(ai.disabled,false);assert.equal(bi.disabled,false);
   ai.value='8';bi.value='4';
   toggle.checked=false;toggle.fire('change');
+  assert.equal(a.parent.hidden,true);
   assert.equal(ai.disabled,true);assert.equal(ai.value,'8','disabled values remain a draft');
   find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
   assert.equal(saved.retrieval.enabled,false);
@@ -1857,14 +1886,14 @@ test('timeline query updates only its list after debounce; search and clear butt
   assert.equal(find(dialog,x=>x.className==='sm-record-list is-timeline')?.children.length,1);
 }));
 
-test('unfinished plans keep their recorded status and characters with no presence have no review label',()=>withUI(body=>{
-  const chat=[{is_user:false,swipe_id:0,mes:'甲在大厅，乙的位置是书房，出行暂停，撤离已取消。'},
+test('plans omit model status badges and chat-wide pending labels and characters with no presence have no review label',()=>withUI(body=>{
+  const chat=[{is_user:false,swipe_id:0,mes:'甲在大厅，乙的位置是书房，出行暂停，撤离已取消，还在等晚餐。'},
     {is_user:false,swipe_id:0,mes:'下一幕尚未整理。'}];
   const ctx={chat,getCurrentChatId:()=> 'entity-history-display'};
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
     summary:'已有档案',
     characters:[{op:'add',name:'甲',presence:'present',location:'大厅'},{op:'add',name:'乙',location:'书房'}],
-    plans:[{op:'add',name:'出行',status:'暂停'},{op:'add',name:'撤离',status:'已取消'}]
+    plans:[{op:'add',name:'晚餐',status:'已完成',evidence:'还在等晚餐'},{op:'add',name:'出行',status:'暂停'},{op:'add',name:'撤离',status:'已取消'}]
   }));
   const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,
     queue:{busy:false,enqueueMissing(){}}});
@@ -1878,11 +1907,19 @@ test('unfinished plans keep their recorded status and characters with no presenc
   assert.ok(find(card('乙'),x=>x.textContent==='书房'));
   assert.equal(find(card('乙'),x=>x.className?.includes('sm-meta-chip')&&/在场/.test(x.textContent)),undefined);
   nav('计划');
-  assert.ok(find(dialog,x=>x.tag==='h3'&&x.textContent==='未记录结局'));
-  assert.ok(find(dialog,x=>x.tag==='h3'&&x.textContent==='已结束'));
+  assert.ok(find(dialog,x=>x.textContent==='任务、约定与剧情伏笔'));
+  assert.equal(walk(dialog).filter(x=>x.className==='sm-record-list').length,1);
+  assert.equal(find(dialog,x=>x.tag==='h3'&&['未记录结局','已结束'].includes(x.textContent)),undefined);
   assert.equal(find(dialog,x=>x.tag==='h3'&&x.textContent.includes('待核对')),undefined);
-  assert.equal(find(card('出行'),x=>x.className?.startsWith('sm-record-status')).textContent,'暂停');
-  assert.equal(find(card('撤离'),x=>x.className?.startsWith('sm-record-status')).textContent,'已取消');
+  const dinner=deriveState(memory,chat).plans.find(x=>x.name==='晚餐');
+  assert.equal(dinner.fieldVersions.status.at(-1).evidenceStatus,'verified','matching a quote does not prove the extracted conclusion');
+  assert.equal(dinner.status,'已完成','historical data is not rewritten by display changes');
+  assert.deepEqual(walk(dialog).filter(x=>x.className==='sm-record-label').map(x=>x.textContent),['晚餐','出行','撤离']);
+  for(const name of ['出行','撤离','晚餐']){
+    const plan=card(name); plan.open=true; plan.fire('toggle');
+    assert.equal(find(plan,x=>x.className?.startsWith('sm-record-status')),undefined);
+    assert.equal(find(plan,x=>/新剧情尚未整理|记录状态/.test(x.textContent||'')),undefined);
+  }
 }));
 
 test('switching entity tabs retains unsaved corrections and saves through the real callback',()=>withUI(body=>{
@@ -2403,15 +2440,23 @@ test('scene badges distinguish confirmed location from the last known place on u
   const chat=[{is_user:false,mes:'来到老车站',swipe_id:0}];
   const ctx={chat,getCurrentChatId:()=> 'scene-freshness-layout'};
   const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({
-    summary:'抵达老车站',location:'老车站',scenes:[{name:'老车站',location:'老车站'}]
+    summary:'抵达老车站',location:'老车站',scenes:[{name:'老车站',location:'老车站',description:'站台旁有一盏灯。'}]
   }));
   const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,queue:{busy:false}});
   view.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='场景')).fire('click');
   assert.ok(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='当前所在'));
+  const openScene=()=>{
+    const row=find(dialog,x=>x.className==='sm-record');
+    if(!row.open){row.open=true;row.fire('toggle');}
+    assert.ok(find(row,x=>x.textContent==='站台旁有一盏灯。'));
+    assert.equal(find(row,x=>/记录状态|新剧情尚未整理|新剧情还未确认位置|地点来自最新/.test(x.textContent||'')),undefined);
+  };
+  openScene();
   chat.push({is_user:true,mes:'从车站出发'});
   view.refresh(true);
+  openScene();
   assert.ok(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='最近已知地点'));
   assert.equal(find(dialog,x=>x.className?.includes('sm-meta-chip')&&x.textContent==='当前所在'),undefined);
 }));
@@ -2488,7 +2533,7 @@ test('settings switch names and help are readable without putting copy inside th
   assert.equal(copy.className,'sm-switch-copy');assert.equal(control.className,'sm-switch');
   const input=control.children[0],title=copy.children[0];
   assert.equal(input.type,'checkbox');assert.equal(input.attrs['aria-label'],title.textContent);
-  if(copy.children[1])assert.equal(input.attrs['aria-describedby'],copy.children[1].id);
+  if(copy.children[1])assert.deepEqual(input.attrs['aria-describedby'].split(' '),copy.children.slice(1).map(x=>x.id));
  }
 }));
 
