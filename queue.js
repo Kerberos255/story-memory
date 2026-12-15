@@ -4,6 +4,9 @@ import {countTokens} from './text-stats.js';
 import {summarizeFloor,summarizeChapter} from './summary-workflow.js';
 import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression,injectionTextWithinBudget} from './core.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Task updates do not change archive data or its revision. Preserve leaf
+// identities so derived-state checkpoints can still validate their prefix.
+const copyTasks=memory=>({...memory,tasks:{...memory.tasks}});
 const BACKOFF_MS=[30000,120000,300000];
 const isTransient=err=>err instanceof ApiFault&&
   (err.code==='network_error'||err.code==='timeout'||[429,500,502,503,504].includes(err.status));
@@ -52,7 +55,7 @@ export class SummaryQueue{
     for(const i of pending){
       const task=taskForFloor(snapshot,ctx.chat,i);
       if(task?.status!=='running'||(this.busy&&this.activeIndex===i&&!this.abort?.signal.aborted))continue;
-      memory??=readMemory(ctx);
+      memory??=copyTasks(snapshot);
       const automatic=Boolean(this.getSettings().autoSummary);
       memory.tasks[i]={...task,status:automatic?'cooldown':'failed',
         code:'interrupted',updatedAt:Date.now(),
@@ -269,7 +272,7 @@ export class SummaryQueue{
     const maxRetries=trial?0:Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
     for(let attempt=0;attempt<=maxRetries;attempt++){
       if(key!==this.currentKey()||controller.signal.aborted)return;
-      memory=readMemory(this.getContext());
+      memory=copyTasks(peekMemory(this.getContext()));
       const savedPart=taskForFloor(memory,ctx.chat,index)?.checkpoint;
       memory.tasks[index]={status:'running',attempts:attempts+attempt+1,
         autoRetries,updatedAt:Date.now(),fingerprint,userFingerprint:userFp,
@@ -283,8 +286,9 @@ export class SummaryQueue{
             const liveCtx=this.getContext();
             if(messageFingerprint(liveCtx?.chat?.[index])!==fingerprint||
               userFingerprint(liveCtx.chat,index)!==userFp)return;
-            const fresh=readMemory(liveCtx),task=taskForFloor(fresh,liveCtx.chat,index);
+            const current=peekMemory(liveCtx),task=taskForFloor(current,liveCtx.chat,index);
             if(task?.status!=='running')return;
+            const fresh=copyTasks(current);
             fresh.tasks[index]={...task,checkpoint};
             writeMemory(liveCtx,fresh);
           }
@@ -301,7 +305,8 @@ export class SummaryQueue{
         const retryable=isTransient(err);
         if(retryable&&attempt<maxRetries){await sleep(900*(attempt+1));continue;}
         const canRecover=!trial&&(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
-        memory=readMemory(this.getContext());
+        memory=copyTasks(peekMemory(this.getContext()));
+        const checkpoint=taskForFloor(memory,ctx.chat,index)?.checkpoint;
         memory.tasks[index]={status:canRecover?'cooldown':'failed',
           code:err instanceof ApiFault?err.code:'unknown',
           httpStatus:err instanceof ApiFault?err.status||null:null,
@@ -310,8 +315,7 @@ export class SummaryQueue{
           attempts:attempts+attempt+1,autoRetries:canRecover?autoRetries+1:autoRetries,
           updatedAt:Date.now(),fingerprint,userFingerprint:userFp,
           nextRetryAt:canRecover?Date.now()+BACKOFF_MS[autoRetries]:null,
-          ...(taskForFloor(memory,ctx.chat,index)?.checkpoint
-            ?{checkpoint:taskForFloor(memory,ctx.chat,index).checkpoint}:{})};
+          ...(checkpoint?{checkpoint}:{})};
         writeMemory(this.getContext(),memory);this.onChange?.();return;
       }
     }

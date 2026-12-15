@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {SummaryQueue} from '../queue.js';
 import {SummaryFailureNotifier,actionableSummaryFailures} from '../notifications.js';
 import {pendingGroups} from '../pending-ui.js';
-import {defaultSettings,freshMemory,readMemory,writeMemory,automaticFloorIndices,messageFingerprint} from '../core.js';
+import {META_KEY,peekMemory,defaultSettings,freshMemory,readMemory,writeMemory,automaticFloorIndices,messageFingerprint} from '../core.js';
 
 function setup(count=5){
   const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'test-memory',
@@ -165,9 +165,15 @@ test('explicitly restore hidden source text only when auto-hide is disabled, wit
   }finally{q.cancel();}
 });
 test('queue retains checkpoint across transient failure and reuses completed chunks',async()=>{
-  const {ctx,cfg}=setup(1);
+  const {ctx,cfg}=setup(2);
   cfg.api={...defaultSettings().api,mode:'main'};
-  ctx.chat[1].mes='开篇。'+('漫长的调查故事。'.repeat(2500))+'结尾。';
+  ctx.chat[3].mes='开篇。'+('漫长的调查故事。'.repeat(2500))+'结尾。';
+  const memory=freshMemory(),leaf={id:'floor:1',sourceIndex:1,fingerprint:messageFingerprint(ctx.chat[1]),
+    summary:'已确认的前情',delta:{items:[],scenes:[],characters:[],plans:[]}};
+  memory.leaves[1]=leaf;
+  ctx.chatMetadata[META_KEY]=memory;
+  const writes=[];
+  ctx.saveMetadataDebounced=()=>writes.push(peekMemory(ctx));
   let segment1=0,segment2=0,failed=false;
   ctx.generateRaw=async({prompt})=>{
     const txt=prompt[1].content;
@@ -180,17 +186,21 @@ test('queue retains checkpoint across transient failure and reuses completed chu
   };
   const q=new SummaryQueue(()=>ctx,()=>cfg,()=>{});
   try{
-    q.enqueue([1]);await idle(q);
-    const task=readMemory(ctx).tasks[1];
+    q.enqueue([3]);await idle(q);
+    const task=readMemory(ctx).tasks[3];
     assert.equal(task.status,'cooldown');
     assert.equal(task.code,'upstream_http_503');
     assert.equal(task.checkpoint?.results.length,1);
-    assert.equal(readMemory(ctx).leaves[1],undefined);
-    q.enqueue([1]);await idle(q);
-    assert.ok(readMemory(ctx).leaves[1]);
+    assert.deepEqual(writes.map(x=>[x.tasks[3]?.status,x.tasks[3]?.checkpoint?.results.length]),
+      [['running',undefined],['running',1],['cooldown',1]]);
+    assert.ok(writes.every(x=>x.leaves===memory.leaves&&x.leaves[1]===leaf&&x.revision===memory.revision));
+    assert.deepEqual(memory.tasks,{},'old snapshots are unchanged');
+    assert.equal(readMemory(ctx).leaves[3],undefined);
+    q.enqueue([3]);await idle(q);
+    assert.ok(readMemory(ctx).leaves[3]);
     assert.equal(segment1,1,'successful first part must not be retried');
     assert.ok(segment2>=2);
-    assert.equal(readMemory(ctx).tasks[1],undefined);
+    assert.equal(readMemory(ctx).tasks[3],undefined);
   }finally{q.cancel();}
 });
 

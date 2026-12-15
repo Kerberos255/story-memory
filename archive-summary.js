@@ -14,6 +14,16 @@ export function summaryQuery(row){
   return {keyword,start,end};
 }
 
+function floorCorpus(memory,chat,start,end){
+  const docs=[];
+  for(let floor=start,last=Math.min(end,chat.length-1);floor<=last;floor++){
+    const summary=memory.leaves?.[floor]?.summary;
+    if(typeof summary==='string'&&summary.trim()&&messageFingerprint(chat[floor])&&leafValid(memory,chat,floor))
+      docs.push({summary,start:floor,end:floor,level:0});
+  }
+  return docs;
+}
+
 export function summaryCorpus(memory,chat){
   const docs=[],spans=new Map(),floors=new Set();
   for(const id of Object.keys(memory.leaves||{})){
@@ -65,12 +75,16 @@ function excerpt(text,keyword){
   return (first?'…':'')+selected+(first+MAX_EXCERPT<chars.length?'…':'');
 }
 
-export function lookupSummary(corpus,{keyword,start,end}){
+export function lookupSummary(corpus,{keyword,start,end},normalizedDocs){
   const candidates=[];
   for(const doc of corpus){
     // Do not return an aggregate spilling outside the requested range.
     if(start!==undefined&&(doc.start<start||doc.end>end))continue;
-    if(keyword&&!normalized(doc.summary).includes(keyword))continue;
+    if(keyword){
+      let text=normalizedDocs?.get(doc);
+      if(text===undefined){text=normalized(doc.summary);normalizedDocs?.set(doc,text);}
+      if(!text.includes(keyword))continue;
+    }
     candidates.push(doc);
   }
   candidates.sort((a,b)=>a.level-b.level||b.end-a.end||b.start-a.start);
@@ -80,4 +94,19 @@ export function lookupSummary(corpus,{keyword,start,end}){
       ...(hit.start===hit.end?{来源楼层:hit.start}:{来源楼层范围:[hit.start,hit.end]})}};
   }
   return {结果:'当前分支没有可返回的匹配摘要；不代表该事件没有发生。'};
+}
+
+// Lifetime is one synchronous batch: no cached text crosses a chat change or re-roll.
+export function summaryLookup(memory,chat){
+  let corpus;
+  const normalizedDocs=new WeakMap();
+  return query=>{
+    // Individual floors always rank before chapters. Fall back to full
+    // ancestry validation only if the bounded scan did not return an excerpt.
+    if(!corpus&&query.start!==undefined){
+      const result=lookupSummary(floorCorpus(memory,chat,query.start,query.end),query);
+      if(typeof result.结果!=='string'||!memory.chapters?.length)return result;
+    }
+    return lookupSummary(corpus??=summaryCorpus(memory,chat),query,normalizedDocs);
+  };
 }

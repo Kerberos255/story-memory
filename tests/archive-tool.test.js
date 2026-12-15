@@ -257,3 +257,30 @@ test('new lookup fields respect per-field corrections, removal and bounded outpu
   const cleared=correctEntity(afterScene,chat,'scenes',state.scenes[0].entity_id,{description:''},{description:true});
   assert.equal(read(cleared)[1].结果.地点描述,undefined);
 });
+
+test('batch folds summary text once and narrow floor search skips unrelated sources',()=>{
+  const {chat,memory}=fixture();
+  memory.leaves[1].summary='甲港海岸与古灯塔';
+  memory.leaves[2].summary='乙港海岸与旧货船';
+  const normalize=String.prototype.normalize, folds=new Map();
+  String.prototype.normalize=function(...args){
+    if(/^(甲港|乙港)海岸/.test(String(this)))folds.set(String(this),(folds.get(String(this))||0)+1);
+    return normalize.apply(this,args);
+  };
+  try{
+    const rows=lookupArchiveBatch(memory,chat,cfg,['古灯塔','旧货船','海岸'].map(keyword=>({kind:'summary',keyword}))).结果;
+    assert.deepEqual(rows.map(x=>x.结果.来源楼层),[1,2,2]);
+    assert.deepEqual([...folds.values()],[1,1]);
+  }finally{String.prototype.normalize=normalize;}
+  let reads=0;
+  Object.defineProperty(chat[2],'mes',{get(){reads++;return '阿甲转交给阿乙。';}});
+  memory.chapters=[{id:'chapter-a',level:1,children:['floor:1','floor:2'],summary:'跨区章节'}];
+  const find=keyword=>lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',startFloor:1,keyword}]).结果[0].结果;
+  assert.equal(find('灯塔').来源楼层,1);
+  assert.equal(reads,0,'a direct bounded floor hit need not inspect another floor or the chapters');
+  assert.match(find('跨区章节'),/没有.*匹配/);
+  const both=lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'跨区章节',startFloor:1,endFloor:2}]).结果[0].结果;
+  assert.deepEqual(both.来源楼层范围,[1,2]);
+  chat[2]={mes:'改走另一条路。',swipe_id:1};
+  assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'跨区章节',startFloor:1,endFloor:2}]).结果[0].结果,/没有.*匹配/);
+});
