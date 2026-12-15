@@ -1,52 +1,74 @@
 # Story Memory
 
-[简体中文](README.md) | English
+[简体中文](README.md) · English
 
-A story memory extension for SillyTavern. When a story gets long, it helps you keep track of what happened, who took what, where people went, and which plans are still open. Browse the records yourself or let the model look things up while writing the next reply.
+The brass key has changed hands three times, and no one has shown up at the old clock. Hundreds of messages later, who remembers what happened?
 
-## Install and get started
+**Story Memory** is a SillyTavern extension that turns past events into summaries and records. You can go back and find a thread yourself, or let the model look things up as it writes the next reply.
+
+![Story Memory timeline showing summaries by message, with search and a grouped view](docs/screenshots/timeline.png)
+
+## Install it and try one summary
 
 1. Use **SillyTavern 1.13.2 or later**. Go to **Extensions → Install Extension** and paste `https://github.com/Kerberos255/story-memory`.
-2. Click **✦ 剧情记忆** (Story Memory) above the message box. If it doesn't appear after installing or updating, refresh the page once.
-3. Open **摘要** (Summaries) and try **生成单条摘要** (Summarize one reply). A fresh install won't summarize older messages or hide them on its own. Once you've seen the result, decide whether to turn on automatic summaries or automatic hiding. Updating keeps your existing settings.
+2. Open a chat with an AI reply and click **✦ 剧情记忆** (Story Memory) above the message box. Refresh once if the button doesn't appear after installation.
+3. In **摘要** (Summaries), look for **首次摘要** (First Summary), then click **生成单条摘要** (Summarize One Reply). This tries the latest pending reply without backfilling the chat or hiding the original. After the first successful summary, the first-run card goes away.
 
-## Find things in a long story
+Automatic summaries and automatic hiding are off on a fresh install. See how the first summary reads before deciding whether to turn them on. An update keeps your settings.
 
-- **Revisit the timeline.** Search saved summaries or enter `#message-number` to jump to a specific message. You can view the original message, edit a summary, or delete it. Older summaries can be grouped into larger sections.
-- **Browse the story records.** Find characters, items, places, and plans by name or alias. See who last had an item, correct the record yourself, and lock important fields when needed. Older locations and owners are marked as historical or needing verification, not presented as new events.
-- **Keep replies on track.** Story Memory can find relevant notes locally and include them with your normal request. To see what was sent, open **记忆发送 → 发送预览** (Memory → Send Preview). Expand **角色知情预览** (Character Knowledge Preview) there to see what the records say a character knows and where each note came from. The preview does not change what gets sent.
+## Find an old thread
 
-## Let the model look things up
+- **Revisit a scene.** Search the timeline or enter a message number such as `#42`. Check the original message, edit the summary, or delete it. Switch to the grouped view when you want to skim a longer stretch of the story.
+- **See who last had the key.** Search the item list by name or alias and check the holder, location, and source. Characters, places, and plans each have their own view. Correct a record or lock a field you don't want updated automatically. A last-known location isn't presented as a confirmed current one.
+- **See what the next reply can draw on.** Open **设置 → 记忆发送 → 预览发送内容** (Settings → Memory Sending → Send Preview). See which records would be sent in detail, listed by name, or left out. Expand **角色知情预览** (Character Knowledge Preview) to see what a character is recorded as knowing, hearing, or suspecting, and where it came from. This view doesn't change what gets sent or hide information from the model.
 
-Say the model remembers that **Mina picked up the brass key**, but doesn't know **who has it now**. Before writing the next reply, it can look up two things at once: the item record for the current holder and a summary for what happened earlier.
+![Item list showing the brass key, paper map, and lantern with their owners or locations](docs/screenshots/items.png)
 
-1. In SillyTavern's **AI Response Configuration**, enable **Function Calling**. Your chat model and API provider need to support tool calling.
-2. In Story Memory, open **Settings → Memory Retrieval** (设置 → 记忆检索) and switch on **Tool Lookup** (启用工具检索). It's off by default and works in one-on-one chats, not group chats. No separate embedding service is needed. If the switch is unavailable, check whether Function Calling is enabled and supported by your model and API provider.
+![Character Knowledge Preview on a narrow screen, showing hearsay and suspicion with source messages](docs/screenshots/mobile-knowledge.png)
 
-The model only looks things up when needed. It can look up records by exact name or alias, and search summaries by short keyword, message number, or a range of up to 200 messages. Summary results contain a short excerpt and its source, not the original chat text. Summaries invalidated by a swipe won't be returned. A missing result doesn't mean the event never happened.
+*Screenshots show a fictional example in an isolated SillyTavern setup, not a player's save. Button labels in this guide match the Chinese interface shown.*
 
-By default, the model can look things up **once per reply, with up to five items per lookup**. Records and summaries count toward the same limit. In **工具检索配置** (Tool Lookup Settings), you can set 1–3 calls per reply and 1–10 items per call. Turning off tool lookup doesn't turn off automatic recall. If the lookup itself fails, Story Memory asks the model to continue with what it has and doesn't retry automatically. If the main API rejects the whole generation request, SillyTavern shows that error.
+## How the model finds past details
 
-## Common settings
+### Automatic recall: relevant notes go with the normal reply
 
-| What you want to do | Where to look |
-| --- | --- |
-| Summarize automatically | Turn on automatic summaries. By default, the extension waits for 1 AI reply and catches up on at most 5 messages per turn. Manual summaries aren't subject to that cap. |
-| Use a different model for summaries | Choose a separate summary API and enter its URL, key, and model. This won't change your main chat connection. The default timeout is 180 seconds and can be changed. |
-| Send less memory | Lower the memory length limit or turn off the record categories you don't want to send. Check Send Preview first. The default cap is 16,000 tokens, subject to SillyTavern's context budget. |
-| Find old events by meaning | Optionally enable semantic search and set an embedding service URL, key, and model. It's off by default. Local search still works if the service is slow or unavailable. |
-| Recover from a failed summary | Check the progress panel and retry the affected message. Temporary network errors are retried a limited number of times. |
+History search is on by default. Story Memory picks relevant notes from the current chat's records and includes them in the normal request. You don't need tool lookup or an embedding service for this.
 
-## Where does my data go?
+To send less, open **记忆发送** (Memory Sending), lower the length limit, or turn off specific record categories. The default cap is **16,000 tokens**, subject to the context room SillyTavern has available. Use the preview to check the effect of your changes.
 
-- Memories are saved in the current SillyTavern chat. When you request a summary, manually or automatically, the relevant story text and background go to the main or separate API you chose.
-- Normal chat requests include the memories selected for that reply. When tool lookup is on, the tool result goes to your main API so the model can finish the current reply. The result stays in your chat history. Story Memory leaves old lookup results out of later requests, including swipes, without deleting anything from the chat.
-- Semantic search and reranking are off by default. If enabled, your browser sends relevant search data to the service you set. The prefilled address is `https://api.siliconflow.cn/v1`; the extension doesn't contact it when both features are off. The vector index is cached in your browser.
-- Keys for a separate summary API and embedding service are saved in extension settings. Don't share backups that contain keys. Manually refreshing the list of summary models sends no story text.
+### Semantic search: find the same idea in different words
 
-## Before disabling, uninstalling, or rolling back
+Suppose you mention “the promise by the clock tower” but the notes say “meet by the old clock.” To search by meaning, turn on **启用语义检索** (Semantic Search) under **设置 → 记忆检索** (Settings → Memory Retrieval), then open **向量模型配置** (Vector Model Settings) to enter your embedding service URL, key, and model. Semantic search and reranking start off. Local search stays available if the embedding service is slow or unavailable.
 
-If you used automatic hiding, turn it off first. Open each chat you want to restore, choose **恢复已隐藏正文** (Restore Hidden Messages) in **摘要** (Summaries), and refresh to check that the messages are visible before you disable, uninstall, or roll back. Hiding doesn't delete your messages, and restoring them doesn't delete summaries. The extension doesn't go through other chats for you.
+### Tool lookup: let the model check a missing detail
+
+If the brass key didn't come through automatic recall, the model can check its item record and look up the summary where it appeared. Tool lookup works with or without semantic search.
+
+1. Enable **Function Calling** in SillyTavern's **AI Response Configuration**. Your main chat model and API provider both need to support tools.
+2. In Story Memory, open **设置 → 记忆检索** (Settings → Memory Retrieval) and switch on **启用工具检索** (Tool Lookup). It's off by default, works in one-on-one chats, and doesn't need an embedding service. If the switch is unavailable, check Function Calling and the current model and API.
+
+The model can look up records by name or alias and search summaries by short keyword, message number, or a range of up to **200 messages**. Summary hits give a short excerpt and source, not the full chat text. Summaries invalidated by a swipe won't come back in results. A missing hit doesn't mean the event never happened.
+
+The default is **1 lookup per reply, with up to 5 queries per lookup**, shared by records and summaries. Under **工具检索配置** (Tool Lookup Settings), choose 1–3 calls per reply and 1–10 queries per call. SillyTavern only makes a follow-up request to the main model when a lookup runs. Raising the limit can mean more than one follow-up; multiple queries in one lookup do not each trigger a separate request. An internal lookup failure asks the model to continue with what it has, without an automatic retry. If the main API rejects the entire generation request, SillyTavern still reports the error.
+
+![Memory Retrieval settings with separate switches for semantic search and tool lookup](docs/screenshots/retrieval.png)
+
+## Choose how to summarize
+
+- **Let it run automatically.** Turn on **自动摘要** (Automatic Summaries) in **摘要设置** (Summary Settings). By default, it waits for one more AI reply before processing and catches up on at most five messages per turn. This leaves room for rerolls. The five-message cap doesn't apply to manual catch-up.
+- **Use a different model for summaries.** Under **摘要 API** (Summary API), choose **独立副 API** (Separate Summary API). Set its URL, key, and model without changing the main chat connection. The default timeout is 180 seconds and can be changed.
+- **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries.
+
+## Where your data goes
+
+- **Memories stay with the chat.** Manual or automatic summaries send the relevant story text and background to whichever API you chose for summaries.
+- **Regular replies use the main API.** Selected memories go with the request. When the model looks something up, the result goes to the main API to finish the current reply. Results remain in the local chat record; the extension doesn't resend old results or delete the original messages.
+- **Semantic search and reranking use your configured service only when enabled.** The browser sends the text needed for retrieval and caches the vector index locally. It doesn't contact the prefilled `https://api.siliconflow.cn/v1` when both options are off.
+- Separate summary and embedding API keys are saved in extension settings. Don't share backups that contain keys. Refreshing the separate API's model list sends no story text.
+
+## Restore hidden messages before disabling or removing the extension
+
+If you used automatic hiding, turn it off first. For each chat you want to restore, open **摘要** (Summaries), click **恢复已隐藏正文** (Restore Hidden Messages), and refresh to check. Do this before disabling, uninstalling, or rolling back. Hiding doesn't delete messages, and restoring them doesn't delete summaries. The extension doesn't go through your other chats for you.
 
 ## Developer tests
 
