@@ -661,6 +661,9 @@ test('memory retrieval groups historical and semantic search while hiding vector
  const semanticToggle=find(sections[1],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用语义检索'));
  const lookupToggle=find(sections[2],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用工具检索'));
  assert.equal(find(lookupToggle,x=>x.tag==='input').checked,false);
+ const lookupCost=find(sections[2],x=>x.id==='sm-tool-lookup-cost');
+ assert.equal(lookupCost?.textContent,'只有 AI 用到查档时，才会多发一次主模型请求。');
+ assert.equal(find(lookupToggle,x=>x.tag==='input').getAttribute('aria-describedby'),'sm-tool-lookup-cost sm-tool-lookup-status');
  assert.ok(historyToggle&&semanticToggle,'each search mode has an independent toggle');
  assert.equal(find(historyToggle,x=>x.tag==='input').checked,true);
  assert.equal(find(semanticToggle,x=>x.tag==='input').checked,false);
