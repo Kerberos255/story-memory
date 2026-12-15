@@ -14,7 +14,7 @@ A story memory extension for SillyTavern. When a story gets long, it helps you k
 
 - **Revisit the timeline.** Search saved summaries or enter `#message-number` to jump to a specific message. You can view the original message, edit a summary, or delete it. Older summaries can be grouped into larger sections.
 - **Browse the story records.** Find characters, items, places, and plans by name or alias. See who last had an item, correct the record yourself, and lock important fields when needed. Older locations and owners are marked as historical or needing verification, not presented as new events.
-- **Keep replies on track.** Story Memory can find relevant notes locally and include them with your normal request. To see what was sent, open **记忆发送 → 发送预览** (Memory → Send Preview).
+- **Keep replies on track.** Story Memory can find relevant notes locally and include them with your normal request. To see what was sent, open **记忆发送 → 发送预览** (Memory → Send Preview). Expand **角色知情预览** (Character Knowledge Preview) there to see what the records say a character knows and where each note came from. The preview does not change what gets sent.
 
 ## Let the model look things up
 

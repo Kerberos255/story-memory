@@ -1,4 +1,4 @@
-import {activeEntityCorrection,archiveLookupLimits,deriveState,entityNameKey,peekMemory,storyLocationState} from './core.js';
+import {activeEntityCorrection,archiveLookupLimits,deriveState,entityNameKey,isArchivePreamble,markArchivePreamble,peekMemory,storyLocationState} from './core.js';
 import {summaryLookup,summaryQuery} from './archive-summary.js';
 import {chatScopeKey} from './chat-scope.js';
 
@@ -107,6 +107,14 @@ export function createArchiveTool(getContext,getSettings,isStopping){
     if(['normal','swipe','regenerate'].includes(type)&&available())
       turn??={key,scope:ctx.chatMetadata,calls:0};
   };
+  const capturePreambleBoundary=type=>{
+    const ctx=getContext(),chat=ctx?.chat;
+    if(!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx?.chatMetadata)return;
+    // The interceptor runs after the new user row is in the real host chat
+    // but before the API can append this phase's assistant row.
+    turn.boundary=type==='normal'&&available()&&Array.isArray(chat)
+      ?{chat,length:chat.length,tail:chat.at(-1),called:false}:null;
+  };
   const action=input=>{
     try{
       const ctx=getContext();
@@ -116,18 +124,34 @@ export function createArchiveTool(getContext,getSettings,isStopping){
       if(turn.calls>=archiveLookupLimits(cfg.retrieval).maxCalls)
         return JSON.stringify({提示:'本轮已达到查档次数上限，请继续正文。'});
       turn.calls++;
+      if(turn.boundary)turn.boundary.called=true;
       return JSON.stringify(lookupArchiveBatch(peekMemory(ctx),ctx.chat||[],cfg,input?.queries));
     }catch{return JSON.stringify({提示:'本次查档失败。请根据现有上下文继续正文，不要重试或补猜档案。'});}
   };
   const performed=invocations=>{
     const ctx=getContext();
-    if(turn&&turn.key===chatScopeKey(ctx)&&turn.scope===ctx?.chatMetadata&&invocations?.some(x=>x?.name===ARCHIVE_TOOL))
-      activeRows.add(invocations);
+    if(!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx?.chatMetadata||
+      !invocations?.some(x=>x?.name===ARCHIVE_TOOL))return;
+    activeRows.add(invocations);
+    const boundary=turn.boundary;
+    turn.boundary=null;
+    const chat=ctx.chat;
+    // Receipt and proposed preamble must both be new. A pure tool call
+    // appends only the receipt; never mark the preceding user or older reply.
+    if(!boundary?.called||!Array.isArray(chat)||boundary.chat!==chat||chat.length!==boundary.length+2||
+      chat[boundary.length-1]!==boundary.tail)return;
+    const draft=chat[boundary.length],receipt=chat[boundary.length+1];
+    if(receipt?.is_system&&receipt.extra?.tool_invocations===invocations&&
+      draft&&!draft.is_user&&!draft.is_system&&!draft.extra?.tool_invocations)markArchivePreamble(draft);
   };
   const filterPrompt=(rows,type)=>{
     if(!Array.isArray(rows))return;
     for(let i=rows.length-1;i>=0;i--){
-      const inv=rows[i]?.extra?.tool_invocations;
+      const row=rows[i];
+      // Only discard the host's confirmed synthetic placeholder from requests.
+      // Actual visible words could be a real opening to the story.
+      if(row?.mes==='...'&&isArchivePreamble(row)){rows.splice(i,1);continue;}
+      const inv=row?.extra?.tool_invocations;
       if(!Array.isArray(inv)||!inv.some(x=>x?.name===ARCHIVE_TOOL)||
         (type==='normal'&&available()&&activeRows.has(inv)))continue;
       const other=inv.filter(x=>x?.name!==ARCHIVE_TOOL);
@@ -152,5 +176,5 @@ export function createArchiveTool(getContext,getSettings,isStopping){
     registeredLimit=limit;registrationFailed=false;
     }catch{registrationFailed=true;}
   };
-  return {register,clear,begin,performed,filterPrompt,status};
+  return {register,clear,begin,capturePreambleBoundary,performed,filterPrompt,status};
 }

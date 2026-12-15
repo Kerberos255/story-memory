@@ -254,7 +254,11 @@ async function onGeneration(key,scope){
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  try{archiveTool.filterPrompt(_chat,String(type||'normal').toLowerCase());}catch{/* Tool cleanup must not interrupt ordinary generation. */}
+  try{
+    const generationType=String(type||'normal').toLowerCase();
+    archiveTool.capturePreambleBoundary(generationType);
+    archiveTool.filterPrompt(_chat,generationType);
+  }catch{/* Tool cleanup must not interrupt ordinary generation. */}
   if(hostStopping||String(type||'').toLowerCase()==='quiet')return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
