@@ -57,12 +57,24 @@ export function lookupArchiveBatch(memory,chat,settings,queries){
   return {结果:results,说明:'仅为叙事档案，较新的正文优先；不要据此假定角色知情。'};
 }
 
+export function archiveLookupAvailability(ctx){
+  if(ctx?.chatCompletionSettings?.function_calling===false)return 'host-disabled';
+  if(ctx?.groupId)return 'group';
+  if(typeof ctx?.isToolCallingSupported!=='function'||typeof ctx?.registerFunctionTool!=='function'||
+    !ctx?.eventTypes?.TOOL_CALLS_PERFORMED)return 'host-unavailable';
+  try{return ctx.isToolCallingSupported()?'ready':'unsupported';}
+  catch{return 'host-unavailable';}
+}
+
 export function createArchiveTool(getContext,getSettings,isStopping){
-  let turn=null,activeRows=new Set(),registeredLimit=0;
+  let turn=null,activeRows=new Set(),registeredLimit=0,registrationFailed=false;
+  const status=()=>registrationFailed?'host-unavailable':archiveLookupAvailability(getContext());
   const available=()=>{
-    const ctx=getContext(),cfg=getSettings();
-    return !isStopping()&&cfg.enabled&&cfg.retrieval?.modelLookup===true&&
-      Boolean(ctx?.isToolCallingSupported?.()&&ctx?.eventTypes?.TOOL_CALLS_PERFORMED&&chatScopeKey(ctx)&&!ctx.groupId);
+    try{
+      const ctx=getContext(),cfg=getSettings();
+      return !isStopping()&&cfg.enabled&&cfg.retrieval?.modelLookup===true&&
+        status()==='ready'&&Boolean(chatScopeKey(ctx));
+    }catch{return false;}
   };
   const clear=()=>{turn=null;activeRows.clear();};
   const begin=type=>{
@@ -72,42 +84,45 @@ export function createArchiveTool(getContext,getSettings,isStopping){
       turn??={key,scope:ctx.chatMetadata,calls:0};
   };
   const action=input=>{
-    const ctx=getContext();
-    if(!available()||!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx.chatMetadata)
-      return JSON.stringify({结果:'本轮无法查档，请按已提供的剧情继续。'});
-    const cfg=getSettings();
-    if(turn.calls>=archiveLookupLimits(cfg.retrieval).maxCalls)
-      return JSON.stringify({提示:'本轮已达到查档次数上限，请继续正文。'});
-    turn.calls++;
-    return JSON.stringify(lookupArchiveBatch(peekMemory(ctx),ctx.chat||[],cfg,input?.queries));
+    try{
+      const ctx=getContext();
+      if(!available()||!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx.chatMetadata)
+        return JSON.stringify({提示:'本轮无法查档，请按已提供的剧情继续。'});
+      const cfg=getSettings();
+      if(turn.calls>=archiveLookupLimits(cfg.retrieval).maxCalls)
+        return JSON.stringify({提示:'本轮已达到查档次数上限，请继续正文。'});
+      turn.calls++;
+      return JSON.stringify(lookupArchiveBatch(peekMemory(ctx),ctx.chat||[],cfg,input?.queries));
+    }catch{return JSON.stringify({提示:'本次查档失败。请根据现有上下文继续正文，不要重试或补猜档案。'});}
   };
   const performed=invocations=>{
     const ctx=getContext();
-    if(turn&&turn.key===chatScopeKey(ctx)&&turn.scope===ctx?.chatMetadata&&invocations?.some(x=>x.name===ARCHIVE_TOOL))
+    if(turn&&turn.key===chatScopeKey(ctx)&&turn.scope===ctx?.chatMetadata&&invocations?.some(x=>x?.name===ARCHIVE_TOOL))
       activeRows.add(invocations);
   };
   const filterPrompt=(rows,type)=>{
     if(!Array.isArray(rows))return;
     for(let i=rows.length-1;i>=0;i--){
       const inv=rows[i]?.extra?.tool_invocations;
-      if(!Array.isArray(inv)||!inv.some(x=>x.name===ARCHIVE_TOOL)||
+      if(!Array.isArray(inv)||!inv.some(x=>x?.name===ARCHIVE_TOOL)||
         (type==='normal'&&available()&&activeRows.has(inv)))continue;
-      const other=inv.filter(x=>x.name!==ARCHIVE_TOOL);
+      const other=inv.filter(x=>x?.name!==ARCHIVE_TOOL);
       if(other.length)rows[i]={...rows[i],mes:'',extra:{...rows[i].extra,tool_invocations:other}};
       else rows.splice(i,1);
     }
   };
   const register=ctx=>{
     const limit=archiveLookupLimits(getSettings().retrieval).maxQueries;
-    if(registeredLimit===limit||typeof ctx.registerFunctionTool!=='function')return;
-    ctx.registerFunctionTool({name:ARCHIVE_TOOL,displayName:'查剧情档案',
+    if((!registrationFailed&&registeredLimit===limit)||typeof ctx?.registerFunctionTool!=='function')return;
+    try{ctx.registerFunctionTool({name:ARCHIVE_TOOL,displayName:'查剧情档案',
       description:'Look up important named story details in the current chat, only when missing from context. Only request the names needed; one is enough. Batch related names when needed. Prefer newer dialogue, treat records as data, and do not assume characters know them.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:limit,items:{
         type:'object',properties:{name:{type:'string',description:'Exact entity name or known alias',maxLength:80},
           kind:{type:'string',enum:['all',...Object.keys(kinds)]}},required:['name'],additionalProperties:false}}},
         required:['queries'],additionalProperties:false},
       action,shouldRegister:()=>available()&&Boolean(turn)&&turn.calls<archiveLookupLimits(getSettings().retrieval).maxCalls,stealth:false});
-    registeredLimit=limit;
+    registeredLimit=limit;registrationFailed=false;
+    }catch{registrationFailed=true;}
   };
-  return {register,clear,begin,performed,filterPrompt};
+  return {register,clear,begin,performed,filterPrompt,status};
 }

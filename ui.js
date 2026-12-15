@@ -128,6 +128,8 @@ export function mountUI(api){
   const layout=el('div','sm-layout'),nav=el('nav','sm-nav'),body=el('main','sm-content');
   layout.append(nav,body);dialog.append(top,layout);
   let active=false,page='summaries',notice='',settingsOpen=new Set(),vectorStatusField=null;
+  let syncArchiveLookupStatus=()=>{};
+  const updateArchiveLookupStatus=()=>{if(active&&page==='settings')syncArchiveLookupStatus();};
   const openDetails=new Set(),entityTabs=new Map();
   let showCompletedMetrics=false,timelineSearchTimer=null;
   let dirtyEditor=false,settingsDraft=null,settingsReadDirty=()=>false;
@@ -1399,6 +1401,26 @@ export function mountUI(api){
     lookupHeading.append(el('strong','','工具检索'),
       el('small','','主模型按需查档，无需向量 API。酒馆与模型须支持工具调用。'));
     const modelLookup=switchRow('启用工具检索',cfg.retrieval?.modelLookup===true);
+    const lookupStatus=el('small','sm-help sm-tool-lookup-status');
+    lookupStatus.id='sm-tool-lookup-status';lookupStatus.setAttribute('role','status');
+    modelLookup.input.setAttribute('aria-describedby',lookupStatus.id);
+    const lookupAvailability=()=>api.archiveLookupAvailability?.()??'ready';
+    const lookupBlockNotice={
+      'host-disabled':'请先在酒馆的「AI 回复配置」中启用函数调用。',
+      'group':'工具检索目前仅支持单聊。',
+      'unsupported':'当前主模型或 API 通道不支持工具调用。',
+      'host-unavailable':'暂时无法确认酒馆的工具调用状态。'
+    };
+    syncArchiveLookupStatus=()=>{
+      const state=lookupAvailability(),wasSaved=api.settings().retrieval?.modelLookup===true;
+      modelLookup.input.disabled=state!=='ready';
+      if(state!=='ready'&&!wasSaved)modelLookup.input.checked=false;
+      const prefix=wasSaved&&state!=='ready'?'工具检索已暂停。':'';
+      const text=state==='ready'?'':prefix+(lookupBlockNotice[state]||lookupBlockNotice['host-unavailable']);
+      lookupStatus.hidden=!text;
+      if(lookupStatus.textContent!==text)lookupStatus.textContent=text;
+    };
+    syncArchiveLookupStatus();
     const lookupLimits=archiveLookupLimits(cfg.retrieval);
     const lookupQueries=field('单次最多查询项数',lookupLimits.maxQueries,'number');
     const lookupCalls=field('每条回复最多调用次数',lookupLimits.maxCalls,'number');
@@ -1407,7 +1429,7 @@ export function mountUI(api){
       control.input.max=String(ARCHIVE_LOOKUP_LIMITS[key].max);
       control.input.step='1';
     }
-    lookupSection.append(lookupHeading,modelLookup.wrapper,
+    lookupSection.append(lookupHeading,modelLookup.wrapper,lookupStatus,
       retrievalConfig('工具检索配置','设置单次查询项数和每条回复的调用上限',
         grid(lookupQueries.wrapper,lookupCalls.wrapper)));
     box.append(accordion('retrieval','记忆检索','找回与当前剧情相关的旧信息',[
@@ -1501,7 +1523,7 @@ export function mountUI(api){
         delete next.injection.summary;
         delete next.injection.retrieval;
         delete next.injection.vector;
-        next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:modelLookup.input.checked,
+        next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:lookupAvailability()==='ready'?modelLookup.input.checked:api.settings().retrieval?.modelLookup===true,
           maxQueries:settingNumber(lookupQueries.input,'单次最多查询项数',ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max),
           maxCalls:settingNumber(lookupCalls.input,'每条回复最多调用次数',ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max),
           maxHits:retrievalEnabled.input.checked||String(recallCount.input.value)!==String(cfg.retrieval.maxHits)
@@ -1529,6 +1551,7 @@ export function mountUI(api){
         }
         delete next.api.secretId;delete next.vector.source;
         api.saveSettings(next);
+        syncArchiveLookupStatus();
         cfg=next;settingsDraft=null;settingsBaseline=settingsFormSnapshot(box);
         if(next.api.mode==='custom')extraBaseline=extraEditor.snapshot();
         dirtyEditor=false;
@@ -1776,7 +1799,7 @@ export function mountUI(api){
       (target||nodes.find(node=>node.getAttribute('data-reading-focus')==='view-'+timelineView))?.focus?.({preventScroll:true});
     }
   }
-  return {open,updateVectorStatus,
+  return {open,updateVectorStatus,updateArchiveLookupStatus,
     getRefreshBlockReason(){
       if(!active)return null;
       if(page==='settings'&&(settingsDraft||settingsReadDirty()))

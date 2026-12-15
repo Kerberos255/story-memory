@@ -50,8 +50,10 @@ function restoreForStop(){
 function saveSettings(next){
   const ctx=getContext();if(!ctx?.extensionSettings)throw Error('SillyTavern 设置未就绪');
   const stopping=getSettings().enabled&&next.enabled===false;
+  const previousLookup=getSettings().retrieval?.modelLookup===true;
   settings=structuredClone(next);
   archiveTool.register(ctx);
+  if(!previousLookup&&archiveTool.status()!=='ready')settings.retrieval.modelLookup=false;
   delete settings.injection.retrieval;
   delete settings.injection.vector;
   ctx.extensionSettings[SETTINGS_KEY]=settings;ctx.saveSettingsDebounced?.();
@@ -252,7 +254,7 @@ async function onGeneration(key,scope){
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
-  archiveTool.filterPrompt(_chat,String(type||'normal').toLowerCase());
+  try{archiveTool.filterPrompt(_chat,String(type||'normal').toLowerCase());}catch{/* Tool cleanup must not interrupt ordinary generation. */}
   if(hostStopping||String(type||'').toLowerCase()==='quiet')return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
@@ -353,12 +355,12 @@ function init(){
   if(!ctx?.eventSource||!ctx?.chatMetadata||!ctx?.extensionSettings)return false;
   getSettings();
   archiveTool.register(ctx);
-  if(ctx.eventTypes.TOOL_CALLS_PERFORMED)ctx.eventSource.on(ctx.eventTypes.TOOL_CALLS_PERFORMED,archiveTool.performed);
+  if(ctx.eventTypes.TOOL_CALLS_PERFORMED)ctx.eventSource.on(ctx.eventTypes.TOOL_CALLS_PERFORMED,invocations=>{try{archiveTool.performed(invocations);}catch{/* No extra side effects on the host chain. */}});
   vectorIndexer=new VectorIndexScheduler(getContext,getSettings,undefined,
     {onStatus:()=>ui?.updateVectorStatus?.()});
   queue=new SummaryQueue(getContext,()=>hostStopping?{enabled:false}:getSettings(),afterQueueChanged,
     {verifyRestore:verifyRestoredChat,hostBudget:hostInputBudget});
-  ui=mountUI({context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
+  ui=mountUI({archiveLookupAvailability:archiveTool.status,context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
     addManual:add,editManual:edit,removeManual:remove,
     correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,
     lastInjection:()=>lastGenerationInjection,hostBudget:hostInputBudget,vectorStatus:()=>vectorIndexer.status(),
@@ -370,6 +372,9 @@ function init(){
         settings.retrieval?.maxSources??3);
     },
     sourcePreview:(ctx,memory,key,limit,offset)=>sourcePreview(ctx,memory,key,limit,offset)});
+  for(const name of ['SETTINGS_UPDATED','CHATCOMPLETION_MODEL_CHANGED','MAIN_API_CHANGED']){
+    if(ctx.eventTypes[name])ctx.eventSource.on(ctx.eventTypes[name],()=>ui?.updateArchiveLookupStatus?.());
+  }
   failureNotifier=new SummaryFailureNotifier(()=>ui?.showFailures?.());
   lastChat=chatScopeKey(ctx);
   rememberChatMessages();
@@ -398,7 +403,7 @@ function init(){
   if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,()=>{archiveTool.clear();releaseGenerationInjection();});
   if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,async(type,_options,dryRun)=>{
     if(dryRun||hostStopping||String(type||'').toLowerCase()==='quiet')return;
-    archiveTool.begin(String(type||'normal').toLowerCase());
+    try{archiveTool.begin(String(type||'normal').toLowerCase());}catch{archiveTool.clear();}
     releaseGenerationInjection();
     // Await recovery before the host filters hidden messages out of the prompt.
     await queue.protectOriginals(getContext()).catch(()=>{});

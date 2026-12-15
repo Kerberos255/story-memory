@@ -550,6 +550,8 @@
 .sm-memory-search-heading small{font-size:var(--sm-type-meta);line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
 .sm-memory-search-section>.sm-switch-row{padding:2px 0;min-width:0}
 .sm-memory-search-section>.sm-fields-grid{min-width:0}
+.sm-memory-search-section>.sm-tool-lookup-status{margin:0;color:var(--danger);overflow-wrap:anywhere}
+.sm-memory-search-section>.sm-switch-row:has(input:disabled){opacity:.55;cursor:not-allowed}
 .sm-memory-retrieval-config{min-width:0;border:1px solid var(--edge);background:var(--surface-alt);border-radius:9px;overflow:hidden}
 .sm-memory-retrieval-config-head{display:flex;align-items:center;justify-content:space-between;gap:12px;
   padding:12px 14px;cursor:pointer;list-style:none;min-width:0}

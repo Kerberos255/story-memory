@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ARCHIVE_TOOL as tool,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
+import {ARCHIVE_TOOL as tool,archiveLookupAvailability,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
 import {META_KEY,commitLeaf,defaultSettings,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
 
 const cfg=defaultSettings();
@@ -78,4 +78,42 @@ test('call limit and schema update with settings and reset at reply boundary',()
   controller.clear();controller.begin('normal');assert.ok(tool.shouldRegister());
   opts.retrieval.maxQueries=7;controller.register(context);
   assert.equal(tool.parameters.properties.queries.maxItems,7);
+});
+
+test('host readiness is local and distinguishes an off switch from an unsupported route',()=>{
+  const ctx={chatCompletionSettings:{function_calling:false},eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool(){},isToolCallingSupported:()=>true};
+  assert.equal(archiveLookupAvailability(ctx),'host-disabled');
+  ctx.chatCompletionSettings.function_calling=true;
+  assert.equal(archiveLookupAvailability(ctx),'ready');
+  ctx.isToolCallingSupported=()=>false;
+  assert.equal(archiveLookupAvailability(ctx),'unsupported');
+  ctx.groupId='g';
+  assert.equal(archiveLookupAvailability(ctx),'group');
+  assert.equal(archiveLookupAvailability(null),'host-unavailable');
+});
+
+test('lookup failures return a safe result without ending the host reply',()=>{
+  const {chat,memory}=fixture(),settings=memorySettings({retrieval:{modelLookup:true}});
+  let tool;const broken={...memory,entityAliases:{}};
+  broken.entityAliases.self=broken.entityAliases;
+  const ctx={chatMetadata:{[META_KEY]:broken},chat,getCurrentChatId:()=>'a',
+    chatCompletionSettings:{function_calling:true},isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},
+    registerFunctionTool:def=>tool=def};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);c.register(ctx);c.begin('normal');
+  const res=JSON.parse(tool.action({queries:[{name:'铜钥匙'}]}));
+  assert.match(res.提示,/继续正文/);
+  assert.doesNotMatch(res.提示,/circular|TypeError/);
+  assert.equal(tool.shouldRegister(),false);
+});
+
+test('host tool registration failure disables only lookup and can recover',()=>{
+  const settings=memorySettings({retrieval:{modelLookup:true}});
+  const ctx={chatMetadata:{},getCurrentChatId:()=>'a',eventTypes:{TOOL_CALLS_PERFORMED:'x'},
+    isToolCallingSupported:()=>true,registerFunctionTool(){throw Error('host unavailable');}};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);
+  assert.doesNotThrow(()=>c.register(ctx));
+  assert.equal(c.status(),'host-unavailable');
+  assert.doesNotThrow(()=>c.begin('normal'));
+  ctx.registerFunctionTool=()=>{};
+  c.register(ctx);assert.equal(c.status(),'ready');
 });
