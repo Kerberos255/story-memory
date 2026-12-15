@@ -12,9 +12,9 @@ The brass key has changed hands three times, and no one has shown up at the old 
 
 1. Use **SillyTavern 1.13.2 or later**. Go to **Extensions → Install Extension** and paste `https://github.com/Kerberos255/story-memory`.
 2. Open a chat with an AI reply and click **✦ 剧情记忆** (Story Memory) above the message box. Refresh once if the button doesn't appear after installation.
-3. In **摘要** (Summaries), look for **首次摘要** (First Summary), then click **生成单条摘要** (Summarize One Reply). This tries the latest pending reply without backfilling the chat or hiding the original. After the first successful summary, the first-run card goes away.
+3. Keep chatting, then open **摘要** (Summaries) to see what has been summarized. By default, Story Memory leaves the most recent AI reply unsummarized to make room for a reroll.
 
-Automatic summaries and automatic hiding are off on a fresh install. An update keeps your settings.
+Automatic summaries and automatic hiding are on for new installs. Opening an existing chat can catch up on up to five replies. Older messages are hidden only when a complete memory can take their place, and the original text is not deleted. Turn both off in **设置 → 摘要设置** (Settings → Summary Settings) if you prefer to start manually. Updates keep your settings.
 
 ## Find an old thread
 
@@ -55,7 +55,7 @@ The default is **1 lookup per reply, with up to 5 queries per lookup**, shared b
 
 ## Choose how to summarize
 
-- **Let it run automatically.** Turn on **自动摘要** (Automatic Summaries) in **摘要设置** (Summary Settings). By default, it waits for one more AI reply to leave room for rerolls. It catches up on at most five messages per turn; this cap doesn't apply to manual catch-up.
+- **Control the pace.** In **摘要设置** (Summary Settings), choose how long to wait before summarizing and how many recent messages to keep visible. Automatic catch-up handles up to five messages per turn; manual catch-up has no such cap.
 - **Use a different model for summaries.** Under **摘要 API** (Summary API), choose **独立副 API** (Separate Summary API). Set its URL, key, and model without changing the main chat connection. The default timeout is 180 seconds and can be changed.
 - **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries.
 

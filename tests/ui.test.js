@@ -265,7 +265,7 @@ test('rerank settings expose independent model while sharing vector API connecti
    queue:{busy:false,enqueueMissing(){}},saveSettings:next=>{saved=next;}});
  view.open();const dialog=body.children[0].shadow.children[1];
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
- const toggle=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用重排（Rerank）'));
+ const toggle=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用重排（Rerank）'));
  assert.ok(toggle);const check=walk(toggle).find(x=>x.tag==='input');assert.equal(check.checked,false);
  check.checked=true;
  const modelLabel=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='重排模型'));
@@ -290,13 +290,13 @@ test('summary settings expose delayed floor count and automatic hiding toggle',(
  const delayInput=walk(delay).find(x=>x.tag==='input');
  assert.equal(delayInput.value,'1');
  delayInput.value='4';
- const toggle=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='摘要完成后自动隐藏'));
+ const toggle=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='摘要完成后自动隐藏'));
  assert.ok(toggle);const checkbox=walk(toggle).find(x=>x.tag==='input');
-  assert.equal(checkbox.checked,false);
-  checkbox.checked=true;
+  assert.equal(checkbox.checked,true);
+  checkbox.checked=false;
  find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
  assert.equal(saved.summary.delayFloors,4);
-  assert.equal(saved.summary.autoHide,true);
+  assert.equal(saved.summary.autoHide,false);
 }));
 
 test('restore defaults keeps connection secrets and remembers, asks before replacing settings',()=>withUI(body=>{
@@ -340,8 +340,8 @@ test('restore defaults keeps connection secrets and remembers, asks before repla
     assert.equal(find(dialog,x=>x.className==='sm-settings-draft-note'),undefined);
     assert.equal(cfg.api.temperature,0);
     assert.equal(cfg.api.maxTokens,null);
-     assert.equal(cfg.summary.autoHide,false);
-     assert.equal(cfg.autoSummary,false);
+     assert.equal(cfg.summary.autoHide,true);
+     assert.equal(cfg.autoSummary,true);
     assert.equal(cfg.summary.delayFloors,1);
     assert.equal(cfg.prompts.summaryFull,'');
     assert.equal(cfg.api.mode,'custom');
@@ -600,7 +600,7 @@ test('history search settings are simple, editable and retain defaults',()=>with
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   const heading=walk(dialog).find(x=>x.textContent==='历史检索');
   assert.ok(heading);
-  const toggle=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
+  const toggle=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
   assert.ok(toggle);
   const check=walk(toggle).find(x=>x.tag==='input');
   assert.equal(check.checked,true);
@@ -657,9 +657,9 @@ test('memory retrieval groups historical and semantic search while hiding vector
  assert.equal(sections.length,3);
  assert.deepEqual(sections.map(x=>walk(x).find(y=>y.tag==='strong')?.textContent),
    ['历史检索','语义检索','工具检索']);
- const historyToggle=find(sections[0],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
- const semanticToggle=find(sections[1],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用语义检索'));
- const lookupToggle=find(sections[2],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用工具检索'));
+ const historyToggle=find(sections[0],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
+ const semanticToggle=find(sections[1],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用语义检索'));
+ const lookupToggle=find(sections[2],x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用工具检索'));
  assert.equal(find(lookupToggle,x=>x.tag==='input').checked,false);
  const lookupCost=find(sections[2],x=>x.id==='sm-tool-lookup-cost');
  assert.equal(lookupCost?.textContent,'只有 AI 用到查档时，才会多发一次主模型请求。');
@@ -724,8 +724,8 @@ test('memory retrieval keeps old saved retrieval and vector settings independent
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
  const retrieval=find(dialog,x=>x.className==='sm-accordion'&&
    walk(x).some(y=>y.tag==='strong'&&y.textContent==='记忆检索'));
- const history=find(retrieval,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
- const semantic=find(retrieval,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用语义检索'));
+ const history=find(retrieval,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
+ const semantic=find(retrieval,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用语义检索'));
  assert.equal(find(history,x=>x.tag==='input').checked,false);
  assert.equal(find(semantic,x=>x.tag==='input').checked,true);
  const model=find(retrieval,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='Embedding 模型'));
@@ -916,7 +916,7 @@ test('legacy failed floor is retryable after automatic long-text processing',()=
 
 test('summary limits use distinct names and auto summary has a real toggle instead of an empty heading',()=>withUI(body=>{
   const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'settings-clarity'};
-  let settings=defaultSettings(),saved=null;
+  let settings={...defaultSettings(),autoSummary:false},saved=null;
   const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>settings,
     queue:{busy:false,enqueueMissing(){}},saveSettings:next=>{saved=next;settings=next;}});
   view.open();
@@ -934,7 +934,7 @@ test('summary limits use distinct names and auto summary has a real toggle inste
   const summary=walk(dialog).find(x=>x.className==='sm-accordion'&&walk(x).some(y=>y.textContent==='摘要设置'));
   assert.ok(summary);
   assert.ok(!walk(summary).some(x=>x.className==='sm-summary-head'&&x.textContent==='自动整理'));
-  const toggle=walk(summary).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='自动摘要'));
+  const toggle=walk(summary).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='自动摘要'));
   assert.ok(toggle);
   const checkbox=find(toggle,x=>x.tag==='input');
   const delay=walk(summary).find(x=>x.className?.includes('sm-summary-number-card')&&walk(x).some(y=>y.textContent==='延迟摘要'));
@@ -1022,7 +1022,7 @@ test('plans injection is independent from narrative and character toggles',()=>w
   const view=mountUI(api);view.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
-  const planSwitch=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='计划与伏笔'));
+  const planSwitch=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='计划与伏笔'));
   assert.ok(planSwitch);
   assert.equal(find(planSwitch,x=>x.tag==='input').checked,true);
   const preview=find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容');
@@ -1052,7 +1052,7 @@ test('preview honors unsaved history retrieval changes without saving unrelated 
   let overlay=find(dialog,x=>x.className==='sm-record-modal-overlay');
   assert.ok(walk(overlay).some(x=>x.tag==='textarea'&&x.value.includes('遥远的记忆片段')));
   find(overlay,x=>x.tag==='button'&&x.textContent==='关闭').fire('click');
-  const history=walk(dialog).find(x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
+  const history=walk(dialog).find(x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
   assert.ok(history);
   const checkbox=find(history,x=>x.tag==='input');checkbox.checked=false;
   button.fire('click');
@@ -1359,9 +1359,9 @@ test('settings show consistent concise Chinese labels and readable preview namin
   assert.match(readFileSync(new URL('../style.css',import.meta.url),'utf8'),/\.sm-preview-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-accordion-head\{display:flex;align-items:center;justify-content:space-between;gap:12px/);
-  assert.match(css,/\.sm-accordion-copy\{display:flex;flex-direction:column;gap:2px/);
+  assert.match(css,/\.sm-accordion-copy\{display:flex;flex-direction:column;gap:var\(--sm-settings-copy-gap\)/);
   assert.match(css,/\.sm-accordion-copy\{[^}]*min-width:0/);
-  assert.match(css,/\.sm-accordion-copy small\{[^}]*overflow-wrap:anywhere/);
+  assert.match(css,/\.sm-settings :where\(\.sm-help,small,\.sm-subheading p\)\{[^}]*overflow-wrap:anywhere/);
   assert.match(css,/@media\(max-width:700px\)[\s\S]*\.sm-fields-grid,\.sm-switch-grid\{grid-template-columns:1fr\}/);
 }));
 
@@ -1632,8 +1632,8 @@ test('restored defaults remain only a draft and can be discarded without saving'
     find(dialog,x=>x.attrs['data-testid']==='reset-settings').fire('click');
     assert.equal(writes,0);
     assert.ok(find(dialog,x=>x.className==='sm-settings-draft-note'));
-    const draftAuto=find(dialog,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='自动摘要'));
-    assert.equal(find(draftAuto,x=>x.tag==='input').checked,false);
+    const draftAuto=find(dialog,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='自动摘要'));
+    assert.equal(find(draftAuto,x=>x.tag==='input').checked,true);
     nav('摘要').fire('click');
     assert.ok(nav('设置').className.includes('is-current'),'declined discard must keep reset draft');
     nav('摘要').fire('click');
@@ -1682,7 +1682,7 @@ test('history count inputs disable with retrieval without erasing their saved va
   ui.open();const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
   const retrieval=find(dialog,x=>x.className==='sm-accordion'&&walk(x).some(y=>y.tag==='strong'&&y.textContent==='记忆检索'));
-  const control=find(retrieval,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
+  const control=find(retrieval,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用历史检索'));
   const toggle=find(control,x=>x.tag==='input');
   const a=find(retrieval,x=>x.className==='sm-field'&&walk(x).some(y=>y.textContent==='最多参考记忆'));
   const b=find(retrieval,x=>x.className==='sm-field'&&walk(x).some(y=>y.textContent==='最多补充原文'));
@@ -2143,7 +2143,7 @@ test('unsaved disabled setting makes simulated preview empty and does not call r
   view.open();
   const dialog=body.children[0].shadow.children[1];
   find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
-  const row=find(dialog,x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用剧情记忆'));
+  const row=find(dialog,x=>x.className==='sm-switch-row'&&walk(x).some(y=>y.textContent==='启用剧情记忆'));
   find(row,x=>x.tag==='input').checked=false;
   find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
   assert.match(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,/剧情记忆停用/);
@@ -2416,7 +2416,7 @@ test('archive search finds older entries by alias and description, then resets o
 test('first-run trial discloses the API route and queues only the latest pending AI floor',()=>withUI(body=>{
  const ctx={chat:[{is_user:false,mes:'旧回复'},{is_user:true,mes:'下一步'},{is_user:false,mes:'最近回复'}],
    chatMetadata:{},getCurrentChatId:()=> 'first-run-trial'};
- const cfg=defaultSettings();cfg.api.mode='custom';const calls=[];
+ const cfg=defaultSettings();cfg.api.mode='custom';cfg.autoSummary=false;const calls=[];
  const v=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,
    queue:{busy:false,enqueueMissing:()=>assert.fail('should not batch'),enqueueTrial:i=>calls.push(i)}});
  v.open();
@@ -2430,4 +2430,21 @@ test('first-run trial discloses the API route and queues only the latest pending
  assert.ok(hint.parent.children.includes(' 生成摘要，不会隐藏原文。'));
  trial.fire('click');
  assert.deepEqual(calls,[2]);
+}));
+
+test('settings switch names and help are readable without putting copy inside the clickable control',()=>withUI(body=>{
+ const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=>''};
+ const view=mountUI({context:()=>ctx,memory:freshMemory,settings:defaultSettings,queue:{busy:false,enqueueMissing(){}}});
+ view.open();const dialog=body.children[0].shadow.children[1];
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ const switches=walk(dialog).filter(x=>x.className==='sm-switch-row');
+ assert.ok(switches.length>8);
+ for(const row of switches){
+  const [copy,control]=row.children;
+  assert.equal(row.tag,'div');assert.equal(control.tag,'label');
+  assert.equal(copy.className,'sm-switch-copy');assert.equal(control.className,'sm-switch');
+  const input=control.children[0],title=copy.children[0];
+  assert.equal(input.type,'checkbox');assert.equal(input.attrs['aria-label'],title.textContent);
+  if(copy.children[1])assert.equal(input.attrs['aria-describedby'],copy.children[1].id);
+ }
 }));

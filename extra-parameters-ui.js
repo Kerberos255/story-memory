@@ -84,7 +84,7 @@ export function createExtraParametersEditor(initial,ui,{onEdit,onHeaderEdit}){
       const renderValue=(type,initialValue)=>{
         let input;
         if(type==='boolean'){
-          const line=el('label','sm-input sm-extra-boolean'),control=el('span','sm-switch');
+          const line=el('div','sm-input sm-extra-boolean'),control=el('label','sm-switch');
           input=field('布尔参数值','checkbox');input.className='';
           input.checked=initialValue===true||initialValue==='true';
           const status=el('span','',String(input.checked));status.setAttribute('aria-hidden','true');

@@ -56,14 +56,21 @@ function field(title,value,type='text',help=''){
   if(help)wrap.append(el('small','sm-help',help));
   return {wrapper:wrap,input};
 }
+let switchHelpId=0;
 function switchRow(title,checked,help=''){
-  const label=el('label','sm-switch-row'),copy=el('span','sm-switch-copy');
+  const wrapper=el('div','sm-switch-row'),copy=el('span','sm-switch-copy');
   copy.append(el('strong','',title));
-  if(help)copy.append(el('small','',help));
-  const control=el('span','sm-switch'),input=el('input');
+  const control=el('label','sm-switch'),input=el('input');
   input.type='checkbox';input.checked=Boolean(checked);
+  input.setAttribute('aria-label',title);
+  if(help){
+    const description=el('small','sm-help',help);
+    description.id='sm-switch-help-'+(++switchHelpId);
+    input.setAttribute('aria-describedby',description.id);
+    copy.append(description);
+  }
   control.append(input,el('span','sm-switch-track'));
-  label.append(copy,control);return {wrapper:label,input};
+  wrapper.append(copy,control);return {wrapper,input};
 }
 function textArea(value='',rows=4,placeholder=''){
   const area=el('textarea','sm-textarea');area.value=value;area.rows=rows;area.placeholder=placeholder;return area;
@@ -1403,7 +1410,7 @@ export function mountUI(api){
       el('small','','主模型按需查档案和摘要，无需向量 API。酒馆与模型须支持工具调用。'));
     const modelLookup=switchRow('启用工具检索',cfg.retrieval?.modelLookup===true);
     const lookupCost=el('small','sm-help','只有 AI 用到查档时，才会多发一次主模型请求。');
-    lookupCost.id='sm-tool-lookup-cost';
+    lookupCost.id='sm-tool-lookup-cost';lookupHeading.append(lookupCost);
     const lookupStatus=el('small','sm-help sm-tool-lookup-status');
     lookupStatus.id='sm-tool-lookup-status';lookupStatus.setAttribute('role','status');
     modelLookup.input.setAttribute('aria-describedby',lookupCost.id+' '+lookupStatus.id);
@@ -1432,7 +1439,7 @@ export function mountUI(api){
       control.input.max=String(ARCHIVE_LOOKUP_LIMITS[key].max);
       control.input.step='1';
     }
-    lookupSection.append(lookupHeading,modelLookup.wrapper,lookupCost,lookupStatus,
+    lookupSection.append(lookupHeading,modelLookup.wrapper,lookupStatus,
       retrievalConfig('工具检索配置','设置单次查询项数和每条回复的调用上限',
         grid(lookupQueries.wrapper,lookupCalls.wrapper)));
     box.append(accordion('retrieval','记忆检索','找回与当前剧情相关的旧信息',[

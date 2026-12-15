@@ -19,10 +19,10 @@ test('read-only metadata access avoids full clones while editable snapshots stay
  editable.leaves[2].summary='测试修改';
  assert.equal(memory.leaves[2].summary,'原来的剧情');
 });
-test('fresh installs require opting into summary and hiding, while retaining recent protection',()=>{
+test('fresh installs enable summaries and hiding while retaining recent protection',()=>{
  const cfg=defaultSettings();
- assert.equal(cfg.summary.autoHide,false);
- assert.equal(cfg.autoSummary,false);
+ assert.equal(cfg.summary.autoHide,true);
+ assert.equal(cfg.autoSummary,true);
  assert.equal(cfg.summary.keepRecent,3);
 });
 test('NPC knowledge is an evidence-backed update on the existing character identity',()=>{
@@ -1150,13 +1150,15 @@ test('live UI forwards field-lock flags into core corrections',()=>{
   assert.match(source,/correctEntity\(peekMemory\(ctx\),ctx.chat,kind,id,values,locks\)/);
 });
 
-test('an unconfigured install is opt-in; existing explicit and implicit automation choices survive',async()=>{
+test('automatic summaries and hiding default on; existing explicit and implicit choices survive',async()=>{
  const {memorySettings}=await import('../core.js');
- assert.deepEqual([memorySettings().autoSummary,memorySettings().summary.autoHide],[false,false]);
+ assert.deepEqual([memorySettings().autoSummary,memorySettings().summary.autoHide],[true,true]);
  const old=memorySettings({summary:{delayFloors:3},api:{timeout:600}});
  assert.deepEqual([old.autoSummary,old.summary.autoHide,old.summary.delayFloors,old.api.timeoutSeconds],[true,true,3,600]);
- const configured=memorySettings({autoSummary:false,summary:{autoHide:false,keepRecent:7}});
- assert.deepEqual([configured.autoSummary,configured.summary.autoHide,configured.summary.keepRecent],[false,false,7]);
+ for(const [autoSummary,autoHide] of [[false,false],[true,false],[false,true],[true,true]]){
+   const configured=memorySettings({autoSummary,summary:{autoHide,keepRecent:7}});
+   assert.deepEqual([configured.autoSummary,configured.summary.autoHide,configured.summary.keepRecent],[autoSummary,autoHide,7]);
+ }
 });
 
 test('only whole included narrative records or selected ancestors cover automatic hiding',async()=>{
