@@ -1,5 +1,5 @@
 import {activeEntityCorrection,archiveLookupLimits,deriveState,entityNameKey,peekMemory,storyLocationState} from './core.js';
-import {lookupSummary,summaryCorpus,summaryQuery} from './archive-summary.js';
+import {summaryLookup,summaryQuery} from './archive-summary.js';
 import {chatScopeKey} from './chat-scope.js';
 
 export const ARCHIVE_TOOL='story_memory_lookup';
@@ -53,7 +53,7 @@ export function lookupArchiveBatch(memory,chat,settings,queries){
   if(!Array.isArray(queries)||!queries.length)return {提示:'请提供档案名称、摘要关键词或来源楼层。'};
   if(queries.length>limit)return {提示:'查询项过多，请缩短列表。',单次最多:limit};
   const seen=new Set(),results=[];
-  let state,location,corpus;
+  let state,location,findSummary;
   for(const row of queries){
     if(row?.kind==='summary'){
       const query=summaryQuery(row);
@@ -65,7 +65,7 @@ export function lookupArchiveBatch(memory,chat,settings,queries){
       if(seen.has(id))continue;
       seen.add(id);
       results.push({查询:query.keyword?clip(query.keyword,60):'摘要',类型:'摘要',
-        ...lookupSummary(corpus??=summaryCorpus(memory,chat),query)});
+        ...(findSummary??=summaryLookup(memory,chat))(query)});
       continue;
     }
     const name=typeof row?.name==='string'?row.name:'',kind=row?.kind??'all';
