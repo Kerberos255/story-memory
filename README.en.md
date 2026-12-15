@@ -14,7 +14,7 @@ The brass key has changed hands three times, and no one has shown up at the old 
 2. Open a chat with an AI reply and click **✦ 剧情记忆** (Story Memory) above the message box. Refresh once if the button doesn't appear after installation.
 3. In **摘要** (Summaries), look for **首次摘要** (First Summary), then click **生成单条摘要** (Summarize One Reply). This tries the latest pending reply without backfilling the chat or hiding the original. After the first successful summary, the first-run card goes away.
 
-Automatic summaries and automatic hiding are off on a fresh install. See how the first summary reads before deciding whether to turn them on. An update keeps your settings.
+Automatic summaries and automatic hiding are off on a fresh install. An update keeps your settings.
 
 ## Find an old thread
 
@@ -26,7 +26,7 @@ Automatic summaries and automatic hiding are off on a fresh install. See how the
 
 ![Character Knowledge Preview on a narrow screen, showing hearsay and suspicion with source messages](docs/screenshots/mobile-knowledge.png)
 
-*Screenshots show a fictional example in an isolated SillyTavern setup, not a player's save. Button labels in this guide match the Chinese interface shown.*
+*The screenshots show the Chinese interface; this guide includes the matching button labels.*
 
 ## How the model finds past details
 
@@ -45,7 +45,7 @@ Suppose you mention “the promise by the clock tower” but the notes say “me
 If the brass key didn't come through automatic recall, the model can check its item record and look up the summary where it appeared. Tool lookup works with or without semantic search.
 
 1. Enable **Function Calling** in SillyTavern's **AI Response Configuration**. Your main chat model and API provider both need to support tools.
-2. In Story Memory, open **设置 → 记忆检索** (Settings → Memory Retrieval) and switch on **启用工具检索** (Tool Lookup). It's off by default, works in one-on-one chats, and doesn't need an embedding service. If the switch is unavailable, check Function Calling and the current model and API.
+2. In Story Memory, open **设置 → 记忆检索** (Settings → Memory Retrieval) and switch on **启用工具检索** (Tool Lookup). It's off by default and works only in one-on-one chats. If the switch is unavailable, check the requirements in step 1.
 
 The model can look up records by name or alias and search summaries by short keyword, message number, or a range of up to **200 messages**. Summary hits give a short excerpt and source, not the full chat text. Summaries invalidated by a swipe won't come back in results. A missing hit doesn't mean the event never happened.
 
@@ -55,7 +55,7 @@ The default is **1 lookup per reply, with up to 5 queries per lookup**, shared b
 
 ## Choose how to summarize
 
-- **Let it run automatically.** Turn on **自动摘要** (Automatic Summaries) in **摘要设置** (Summary Settings). By default, it waits for one more AI reply before processing and catches up on at most five messages per turn. This leaves room for rerolls. The five-message cap doesn't apply to manual catch-up.
+- **Let it run automatically.** Turn on **自动摘要** (Automatic Summaries) in **摘要设置** (Summary Settings). By default, it waits for one more AI reply to leave room for rerolls. It catches up on at most five messages per turn; this cap doesn't apply to manual catch-up.
 - **Use a different model for summaries.** Under **摘要 API** (Summary API), choose **独立副 API** (Separate Summary API). Set its URL, key, and model without changing the main chat connection. The default timeout is 180 seconds and can be changed.
 - **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries.
 
