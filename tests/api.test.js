@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeHeaders,normalizeChannelUrl,makeBody,extractJSONObject,ApiFault,buildSummaryMessages} from '../api.js';
-import {defaultSettings,freshMemory,summaryTimeoutSeconds} from '../core.js';
+import {defaultSettings,freshMemory,summaryTimeoutSeconds,normalizeDelta,commitLeaf,deriveState,messageFingerprint} from '../core.js';
 test('custom headers and body parameters pass through ST Custom route',()=>{
  const api={...defaultSettings().api,mode:'custom',url:'https://example.invalid/v1',key:'synthetic-test-only',model:'sample',
    exclude:['temperature','chat_completion_source','messages'],
@@ -48,6 +48,43 @@ test('default extraction prompts defend evidence and NPC knowledge; chapter inpu
  assert.match(DEFAULT_CHAPTER_PROMPT,/全部输入|所有输入/);
  assert.throws(()=>buildChapterMessages([{summary:'序章'},{summary:'后半段'.repeat(9000)}],cfg,'chapter'),/安全上限/);
 });
+test('character and item descriptions are requested when grounded and persist without forced backfill',()=>{
+ const cfg=defaultSettings(),mes='沈青是往返北境的邮差。她提着一只帆布包推开了门。';
+ const chat=[{is_user:false,mes,swipe_id:0},{is_user:false,mes:'沈青走到站台。',swipe_id:0}];
+ const [system,user]=buildSummaryMessages(0,chat,freshMemory(),cfg);
+ assert.match(system.content,/本轮原文依据才用一句话填写 description/);
+ assert.match(system.content,/简介未变化或无依据则省略/);
+ assert.match(system.content,/有辨识度的外观、用途或组成时，在 description/);
+ assert.ok(user.content.includes(mes));
+ const d=normalizeDelta({summary:'沈青推门',characters:[{name:'沈青',op:'add',description:'往返北境的邮差。',
+   evidence:'沈青是往返北境的邮差。'}],items:[{name:'包',op:'add',description:'帆布包。',evidence:'提着一只帆布包'}]},mes);
+ let mem=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),d);
+ mem=commitLeaf(mem,1,messageFingerprint(chat[1]),normalizeDelta({summary:'走到站台',characters:[
+   {name:'沈青',op:'update',location:'站台',evidence:'沈青走到站台。'}],items:[{name:'包',op:'update',location:'站台',evidence:'沈青走到站台。'}]},chat[1].mes));
+ assert.equal(deriveState(mem,chat).characters[0].description,'往返北境的邮差。');
+ assert.equal(deriveState(mem,chat).items[0].description,'帆布包。');
+ assert.match(system.content,/本轮明确补全重要资料时 update/);
+ assert.match(system.content,/遗失或被盗记状态，不移除档案/);
+ assert.match(system.content,/明确不再持有才清除旧 owner/);
+ assert.match(system.content,/回忆、梦境、转述的时空仅入摘要/);
+ assert.match(system.content,/characters:[^；]+；description、location、status/);
+ assert.match(system.content,/items:[^；]+；owner、location、quantity、status、description/);
+ assert.match(system.content,/plans:[^\n]+status、description、time、location/);
+ assert.match(system.content,/只填该证据支持的新值/);
+});
+
+test('long-turn split evidence does not imply all fields were semantically verified',()=>{
+ const first='沈青从桌上接过信筒。',last='抵达石桥时，信筒封盖已磕瘪。';
+ const story=first+'她沿河走了许久。'+last;
+ const reply={summary:'转交后封盖损坏',items:[{name:'信筒',op:'update',owner:'沈青',status:'封盖磕瘪',evidence:last}]};
+ const parsed=normalizeDelta(reply,story);
+ assert.equal(parsed.delta.items[0].owner,'沈青','normalization checks the quote, not field-level entailment');
+ reply.items[0].owner='未在原文出现的人';
+ assert.equal(normalizeDelta(reply,story).delta.items[0].owner,'未在原文出现的人','prompt-only changes cannot guarantee semantic evidence');
+ reply.items[0].evidence=first+last;
+ assert.equal(normalizeDelta(reply,story).delta.items.length,0,'non-contiguous quotes do not become evidence');
+});
+
 test('additional request parameters accept concise ST-style lines and JSON',()=>{
  const params=parseExtraBody('prefix: true\nreasoning_effort: low\nmax_tokens: 8192');
  assert.deepEqual(params,{prefix:true,reasoning_effort:'low',max_tokens:8192});
