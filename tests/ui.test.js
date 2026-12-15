@@ -361,6 +361,10 @@ test('compact compression strip edits three independent thresholds and retained 
  view.open();
  const dialog=body.children[0].shadow.children[1];
  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ const path=find(dialog,x=>x.className==='sm-level-path');
+ assert.deepEqual(path.children.map(step=>step.children.map(token=>token.textContent)),[
+   ['L0 楼层摘要'],['→','L1 章节回顾'],['→','L2 阶段回顾'],['→','L3+ 长期回顾'],
+ ]);
  const strips=walk(dialog).filter(x=>x.className==='sm-level-strip');
  assert.equal(strips.length,1,'one shared level strip, not three independent cards');
  const cells=walk(strips[0]).filter(x=>x.className==='sm-level-cell');
@@ -707,7 +711,8 @@ test('memory retrieval groups historical and semantic search while hiding vector
  const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
  assert.match(css,/\.sm-memory-search-section\{display:grid;gap:12px/);
  assert.match(css,/\.sm-memory-retrieval-config\{min-width:0;/);
- assert.match(css,/\.sm-memory-retrieval-config-body\{display:grid;gap:14px/);
+ assert.match(css,/\.sm-memory-retrieval-config-body\{--sm-retrieval-gap:14px;display:grid;gap:var\(--sm-retrieval-gap\)/);
+ assert.match(css,/\.sm-vector-rerank\{[^}]*padding-top:var\(--sm-retrieval-gap\)/);
  assert.match(css,/@media\(max-width:700px\)/);
  assert.match(css,/\.sm-fields-grid,\.sm-switch-grid\{grid-template-columns:1fr\}/);
 }));
@@ -1355,7 +1360,7 @@ test('settings show consistent concise Chinese labels and readable preview namin
   assert.ok(walk(modal).some(x=>x.className==='sm-record-modal-title'&&x.textContent==='发送预览'));
   assert.ok(walk(modal).some(x=>x.tag==='textarea'&&x.attrs['aria-label']==='发送预览内容'));
   assert.ok(walk(modal).some(x=>String(x.textContent||'').includes('按当前设置模拟')));
-  assert.deepEqual(walk(modal).filter(x=>x.className==='sm-injection-metric').map(x=>x.children[1].textContent),['发详情','只列名','没发']);
+  assert.deepEqual(walk(modal).filter(x=>x.className==='sm-injection-metric').map(x=>x.children[1].textContent),['发送档案详情','只发送档案名称','不发送']);
   assert.match(readFileSync(new URL('../style.css',import.meta.url),'utf8'),/\.sm-preview-stats\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
   const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
   assert.match(css,/\.sm-accordion-head\{display:flex;align-items:center;justify-content:space-between;gap:12px/);
@@ -2447,4 +2452,27 @@ test('settings switch names and help are readable without putting copy inside th
   assert.equal(input.type,'checkbox');assert.equal(input.attrs['aria-label'],title.textContent);
   if(copy.children[1])assert.equal(input.attrs['aria-describedby'],copy.children[1].id);
  }
+}));
+
+test('collapsed send preview uses reader-facing labels but keeps model-facing cautions in raw memory',()=>withUI(body=>{
+ const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'history-plan-copy'};
+ const title='【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】';
+ const text=title+'\n约定在楼下见面。';
+ const usage={usedTokens:10,budgetTokens:16000,configuredBudgetTokens:32000,tokenAdjusted:true,
+   entities:{details:1,names:2,unsent:3},sections:[{title,selected:1,chars:text.length}]};
+ const view=mountUI({context:()=>ctx,memory:freshMemory,settings:defaultSettings,
+   queue:{busy:false,enqueueMissing(){}},lastInjection:()=>({chatKey:chatScopeKey(ctx),text,usage})});
+ view.open();const dialog=body.children[0].shadow.children[1];
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+ find(dialog,x=>x.tag==='button'&&x.textContent==='预览发送内容').fire('click');
+ find(dialog,x=>x.tag==='button'&&x.textContent==='查看上轮提交给酒馆的记忆').fire('click');
+ const metrics=walk(dialog).filter(x=>x.className==='sm-injection-metric');
+ assert.deepEqual(metrics.map(m=>m.children.map(x=>x.textContent)),
+   [['1','已发送档案详情'],['2','只发送了档案名称'],['3','未发送']]);
+ const breakdown=find(dialog,x=>x.className==='sm-injection-breakdown-row');
+ assert.equal(breakdown.children[0].textContent,'历史计划');
+ const notes=walk(find(dialog,x=>x.className==='sm-preview-counter'))
+   .filter(x=>x.className==='sm-preview-counter-note');
+ assert.deepEqual(notes.map(x=>x.textContent),['· 已为酒馆正文留空间','· 已按预算重新筛选']);
+ assert.equal(find(dialog,x=>x.attrs['aria-label']==='发送预览内容').value,text);
 }));

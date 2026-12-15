@@ -1225,7 +1225,7 @@ export function mountUI(api){
 
     const auto=switchRow('自动摘要',cfg.autoSummary,'按延迟楼层自动整理剧情');
     const hide=switchRow('摘要完成后自动隐藏',cfg.summary.autoHide??false,
-      '只有旧楼层有入选的完整摘要或章节回顾时才隐藏；近期正文保留');
+      '只有旧楼层有入选的完整摘要或章节回顾时才隐藏；近期正文保留。\n预算装不下替代记忆时，保留对应的原文。');
     const recent=field('保留正文',cfg.summary.keepRecent,'number');
     const delay=field('延迟摘要',cfg.summary.delayFloors??DEFAULT_SUMMARY_DELAY,'number');
     recent.input.min='0';recent.input.max='50';delay.input.min='0';delay.input.max='50';
@@ -1249,8 +1249,7 @@ export function mountUI(api){
     };
     auto.input.addEventListener('change',updateAuto);
     updateAuto();
-    const hideNote=el('p','sm-summary-note','预算装不下替代记忆时，保留对应的原文。');
-    autoPanel.append(auto.wrapper,autoGrid,hide.wrapper,hideNote);
+    autoPanel.append(auto.wrapper,autoGrid,hide.wrapper);
 
     function levelSetting(level,name,description,value){
       const panel=el('div','sm-level-cell');
@@ -1277,8 +1276,10 @@ export function mountUI(api){
     const compHead=el('div','sm-summary-head');
     compHead.append(el('strong','','分层压缩'));
     const pipeline=el('div','sm-level-path');
-    for(const token of ['L0 楼层摘要','→','L1 章节回顾','→','L2 阶段回顾','→','L3+ 长期回顾']){
-      pipeline.append(el('span',token==='→'?'sm-level-arrow':'',token));
+    for(const [index,token] of ['L0 楼层摘要','L1 章节回顾','L2 阶段回顾','L3+ 长期回顾'].entries()){
+      const step=el('span');
+      if(index)step.append(el('span','sm-level-arrow','→'));
+      step.append(el('span','',token));pipeline.append(step);
     }
     const levelStrip=el('div','sm-level-strip');
     levelStrip.append(leafBatch.panel,second.panel,higher.panel);
@@ -1291,7 +1292,8 @@ export function mountUI(api){
     keepControl.setAttribute('aria-label','保留最近 L0 摘要');
     keepControl.append(leafKeep.input,el('span','','条'));
     keepRow.append(keepControl);
-    compression.append(compHead,pipeline,levelStrip,keepRow);
+    compHead.append(pipeline);
+    compression.append(compHead,levelStrip,keepRow);
 
     const retries=field('网络失败重试次数',cfg.summary.retry,'number');
     retries.input.min='0';retries.input.max='2';retries.input.step='1';
@@ -1302,9 +1304,9 @@ export function mountUI(api){
     retryControl.setAttribute('aria-label','网络失败重试次数');
     retryControl.append(retries.input,el('span','','次'));
     retryRow.append(retryCopy,retryControl);
-    box.append(accordion('summary','摘要设置','自动摘要、楼层隐藏与分层压缩',[
-      autoPanel,compression,retryRow
-    ]));
+    const summaryStack=el('div','sm-summary-stack');
+    summaryStack.append(autoPanel,compression,retryRow);
+    box.append(accordion('summary','摘要设置','自动摘要、楼层隐藏与分层压缩',[summaryStack]));
 
     const flags=[['inventory','物品状态'],['scenes','场景地点'],
       ['characters','人物档案'],['plans','计划与伏笔']]
@@ -1729,10 +1731,14 @@ export function mountUI(api){
     const raw=el('details','sm-injection-raw');
     raw.append(disclosureHeading('查看完整记忆文本'),textarea);
     const metrics=el('div','sm-injection-metrics');
-    const metricLabel=el('p','sm-injection-metric-label','可发送的自动档案');
-    const figures=['发详情','只列名','没发'].map(label=>{
-      const item=el('div','sm-injection-metric'),value=el('strong','','—');
-      item.append(value,el('span','',label));metrics.append(item);return value;
+    const metricLabel=el('p','sm-injection-metric-label');
+    const figures=[
+      ['details','发送档案详情','已发送档案详情'],
+      ['names','只发送档案名称','只发送了档案名称'],
+      ['unsent','不发送','未发送'],
+    ].map(([key,preview,sent])=>{
+      const item=el('div','sm-injection-metric'),value=el('strong','','—'),label=el('span');
+      item.append(value,label);metrics.append(item);return {key,preview,sent,value,label};
     });
     const budget=el('p','sm-preview-counter');
     const breakdown=el('details','sm-injection-breakdown');
@@ -1754,16 +1760,23 @@ export function mountUI(api){
       textarea.value=value||(disabled?'按当前设置，剧情记忆停用，不会发送扩展记忆。':'当前没有需要发送的记忆。');
       textarea.scrollTop=0;
       metricLabel.hidden=metrics.hidden=!report?.entities;
-      for(const [i,key] of ['details','names','unsent'].entries())
-        figures[i].textContent=report?.entities?.[key]?.toLocaleString()??'—';
+      metricLabel.textContent=showSnapshot?'上轮档案发送情况':'档案会怎样发给 AI';
+      for(const {key,preview,sent,value,label} of figures){
+        value.textContent=report?.entities?.[key]?.toLocaleString()??'—';
+        label.textContent=showSnapshot?sent:preview;
+      }
       budget.textContent=disabled?'按当前设置模拟 · 已停用':
         report?.tokenLimitFailed?'预算校验未通过，没有发送扩展记忆。':
         report?(report.tokenEstimated?'保守估算 ':'')+report.usedTokens.toLocaleString()+' / '+
-          report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符'+
-          (report.budgetTokens<report.configuredBudgetTokens?' · 已为酒馆正文留空间':'')+
-          (report.tokenAdjusted?' · 已按预算重新筛选':''):
+          report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符':
         !showSnapshot&&previewFailed?'分词统计失败，未确认发送预算。':
         showSnapshot?'上轮提交给酒馆的记忆 · 正在统计 Token…':'正在统计 Token…';
+      if(!disabled&&report&&!report.tokenLimitFailed){
+        if(report.budgetTokens<report.configuredBudgetTokens)
+          budget.append(' ',el('span','sm-preview-counter-note','· 已为酒馆正文留空间'));
+        if(report.tokenAdjusted)
+          budget.append(' ',el('span','sm-preview-counter-note','· 已按预算重新筛选'));
+      }
       if(showSnapshot&&!report)void countTokens(ctx,value).then(measured=>{
         if(recordOverlay!==overlay||epoch!==previewEpoch)return;
         budget.textContent=(measured.estimated?'约 ':'')+measured.tokens.toLocaleString()+
@@ -1776,13 +1789,15 @@ export function mountUI(api){
       for(const section of sections){
         const row=el('div','sm-injection-breakdown-row');
         const details=[
-          section.selected+(section.cold?' 个仅列名':showSnapshot?' 条已发送':' 条已选'),
+          section.selected+(section.cold?' 项只发送名称':showSnapshot?' 条已发送':' 条已选'),
           section.chars.toLocaleString()+' 字符',
           ...(section.skippedBudget?[section.cold?'名录未列 '+section.skippedBudget+' 条':'容量不足 '+section.skippedBudget+' 条']:[]),
           ...(section.skippedDuplicate?['重复 '+section.skippedDuplicate+' 条']:[]),
           ...(section.skippedEmpty?['空记录 '+section.skippedEmpty+' 条']:[])
         ];
-        row.append(el('span','',section.title.replace(/[【】]/g,'')),el('span','',details.join(' · ')));
+        const title=section.title.replace(/[【】]/g,'');
+        const displayTitle=title.startsWith('历史计划（')?'历史计划':title;
+        row.append(el('span','',displayTitle),el('span','',details.join(' · ')));
         const samples=section.skippedSamples||[];
         if(samples.length){
           const examples=el('details','sm-injection-skipped');
