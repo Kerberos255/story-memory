@@ -201,3 +201,59 @@ test('summary range validates endpoints, recovers on sibling queries and clips a
   assert.ok([...clip].length<=182);
   assert.equal(batch[4].结果.来源楼层,0);
 });
+
+function savedSceneAndPlan(){
+  const text='守门人约定明晚六点开门；北塔入口有两道铁门。';
+  const chat=[{is_user:true,mes:'什么时候开门？'},{mes:text}];
+  const memory=commitLeaf(freshMemory(),1,messageFingerprint(chat[1]),normalizeDelta({
+    summary:text,plans:[{op:'add',name:'开门约定',time:'明晚六点',status:'未完成',evidence:text}],
+    scenes:[{op:'add',name:'北塔',description:'入口有两道铁门',evidence:text}]
+  },text),userFingerprint(chat,1));
+  return {chat,memory};
+}
+const sceneAndPlanQueries=[{kind:'plans',name:'开门约定'},{kind:'scenes',name:'北塔'}];
+
+test('archive lookup returns saved plan time and scene description with their source',()=>{
+  const {chat,memory}=savedSceneAndPlan();
+  const batch=lookupArchiveBatch(memory,chat,cfg,sceneAndPlanQueries).结果;
+  assert.deepEqual(batch[0].结果.记录的计划时间,{值:'明晚六点',来源楼层:1,待核对:false});
+  assert.deepEqual(batch[1].结果.地点描述,{值:'入口有两道铁门',来源楼层:1,待核对:false});
+  const disabled=lookupArchiveBatch(memory,chat,{...cfg,injection:{...cfg.injection,scenes:false,plans:false}},sceneAndPlanQueries).结果;
+  assert.ok(disabled.every(x=>typeof x.结果==='string'&&x.结果.includes('未在')));
+  assert.deepEqual(chat.map(m=>m.mes),['什么时候开门？','守门人约定明晚六点开门；北塔入口有两道铁门。']);
+});
+
+test('archived plan time and scene description follow fresh sources, rerolls and evidence checks',()=>{
+  const {chat,memory}=savedSceneAndPlan();
+  const newer='守门人把约定改到明晚八点，并封上北塔第二道门。';
+  chat.push({mes:newer});
+  const next=commitLeaf(memory,2,messageFingerprint(chat[2]),normalizeDelta({
+    summary:newer,plans:[{op:'update',name:'开门约定',time:'明晚八点',evidence:newer}],
+    scenes:[{op:'update',name:'北塔',description:'第二道门已封',evidence:newer}]
+  },newer),userFingerprint(chat,2));
+  const fetch=(m)=>lookupArchiveBatch(m,chat,cfg,sceneAndPlanQueries).结果;
+  assert.deepEqual(fetch(next)[0].结果.记录的计划时间,{值:'明晚八点',来源楼层:2,待核对:false});
+  assert.deepEqual(fetch(next)[1].结果.地点描述,{值:'第二道门已封',来源楼层:2,待核对:false});
+  chat[2]={mes:'守门人没有改期。',swipe_id:1};
+  const rolled=fetch(next);
+  assert.deepEqual(rolled[0].结果.记录的计划时间,{值:'明晚六点',来源楼层:1,待核对:true});
+  assert.deepEqual(rolled[1].结果.地点描述,{值:'入口有两道铁门',来源楼层:1,待核对:true});
+  const unverified=commitLeaf(next,2,messageFingerprint(chat[2]),normalizeDelta({
+    summary:chat[2].mes,plans:[{op:'update',name:'开门约定',time:'没有证据的时间'}],
+    scenes:[{op:'update',name:'北塔',description:'没有证据的描述'}]
+  },chat[2].mes),userFingerprint(chat,2));
+  assert.equal(fetch(unverified)[0].结果.记录的计划时间,undefined);
+  assert.equal(fetch(unverified)[1].结果.地点描述,undefined);
+});
+
+test('new lookup fields respect per-field corrections, removal and bounded output',()=>{
+  const {chat,memory}=savedSceneAndPlan();
+  const state=deriveState(memory,chat);
+  const afterPlan=correctEntity(memory,chat,'plans',state.plans[0].entity_id,{time:'等钟声再开'},{time:true});
+  const afterScene=correctEntity(afterPlan,chat,'scenes',state.scenes[0].entity_id,{description:'夜'.repeat(95)});
+  const read=(m)=>lookupArchiveBatch(m,chat,cfg,sceneAndPlanQueries).结果;
+  assert.deepEqual(read(afterScene)[0].结果.记录的计划时间,{值:'等钟声再开',来源:'人工纠错'});
+  assert.deepEqual(read(afterScene)[1].结果.地点描述,{值:'夜'.repeat(90),来源:'人工纠错'});
+  const cleared=correctEntity(afterScene,chat,'scenes',state.scenes[0].entity_id,{description:''},{description:true});
+  assert.equal(read(cleared)[1].结果.地点描述,undefined);
+});

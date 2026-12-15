@@ -5,7 +5,7 @@ import {chatScopeKey} from './chat-scope.js';
 export const ARCHIVE_TOOL='story_memory_lookup';
 const kinds={characters:'人物',items:'物品',scenes:'场景',plans:'计划'};
 const flags={characters:'characters',items:'inventory',scenes:'scenes',plans:'plans'};
-const fields={characters:[['presence','在场记录'],['relationship','最近确认关系']],items:[['owner','最近确认持有者'],['location','最近确认位置'],['quantity','最近确认数量'],['status','最近确认状态']],scenes:[['location','最近确认位置'],['status','最近确认状态']],plans:[['status','最近确认状态']]};
+const fields={characters:[['presence','在场记录'],['relationship','最近确认关系']],items:[['owner','最近确认持有者'],['location','最近确认位置'],['quantity','最近确认数量'],['status','最近确认状态']],scenes:[['location','最近确认位置'],['status','最近确认状态'],['description','地点描述']],plans:[['status','最近确认状态'],['time','记录的计划时间']]};
 const clip=(s,n)=>[...String(s??'')].slice(0,n).join('');
 const validKind=kind=>typeof kind==='string'&&(kind==='all'||Object.hasOwn(kinds,kind));
 export function lookupArchive(memory,chat,settings,{name,kind='all'}={}){
