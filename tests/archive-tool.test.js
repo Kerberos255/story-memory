@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ARCHIVE_TOOL as tool,archiveLookupAvailability,createArchiveTool,lookupArchive,lookupArchiveBatch} from '../archive-tool.js';
+import {META_KEY,commitLeaf,correctEntity,defaultSettings,deriveState,floorUserMessages,freshMemory,memorySettings,messageFingerprint,normalizeDelta,pendingFloors,userFingerprint} from '../core.js';
+
+const cfg=defaultSettings();
+function fixture(){
+  const chat=[{is_user:true,mes:'交给谁？'},{mes:'铜钥匙交给阿甲。'},{mes:'阿甲转交给阿乙。'}];
+  let memory=freshMemory();
+  for(const [i,owner] of [[1,'阿甲'],[2,'阿乙']])
+    memory=commitLeaf(memory,i,messageFingerprint(chat[i]),normalizeDelta({summary:chat[i].mes,items:[{op:i===1?'add':'update',name:'铜钥匙',owner,evidence:chat[i].mes}]},chat[i].mes),userFingerprint(chat,i));
+  return {chat,memory};
+}
+test('lookup shows verified current-branch facts and withholds a rerolled result',()=>{
+  const {chat,memory}=fixture(),q={name:' 铜钥匙 ',kind:'items'};
+  assert.deepEqual(lookupArchive(memory,chat,cfg,q).结果.最近确认持有者,{值:'阿乙',来源楼层:2,待核对:false});
+  chat[2]={mes:'她并未转交，离开了。',swipe_id:1};
+  assert.deepEqual(lookupArchive(memory,chat,cfg,q).结果.最近确认持有者,{值:'阿甲',来源楼层:1,待核对:true});
+  assert.match(lookupArchive(memory,chat,{injection:{inventory:false}},q).结果,/未在/);
+  assert.match(lookupArchive(memory,chat,cfg,{name:'铜钥匙',kind:'constructor'}).结果,/请输入/);
+  assert.equal(memorySettings({}).retrieval.modelLookup,false);
+});
+test('only current host chain gets new tool results; source metadata and other tools stay intact',()=>{
+  const {chat,memory}=fixture(),settings=defaultSettings();let definition;
+  const context={chatMetadata:{[META_KEY]:memory},chat,getCurrentChatId:()=> 'a',isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool:def=>definition=def};
+  const controller=createArchiveTool(()=>context,()=>settings,()=>false);
+  controller.register(context);controller.begin('normal');
+  assert.equal(definition.shouldRegister(),false);
+  settings.retrieval.modelLookup=true;controller.begin('normal');
+  assert.equal(definition.shouldRegister(),true);
+  assert.equal(JSON.parse(definition.action({queries:[{name:'铜钥匙'}]})).结果[0].结果.最近确认持有者.值,'阿乙');
+  assert.equal(definition.shouldRegister(),false);
+  const inv=[{name:tool},{name:'another'}],old={is_system:true,extra:{tool_invocations:[{name:tool}]}};
+  const prompt=[old,{is_system:true,extra:{tool_invocations:inv}}];
+  controller.performed(inv);controller.filterPrompt(prompt,'normal');
+  assert.equal(prompt.length,1);assert.equal(prompt[0].extra.tool_invocations.length,2);
+  controller.begin('swipe');controller.filterPrompt(prompt,'swipe');
+  assert.deepEqual(prompt[0].extra.tool_invocations,[{name:'another'}]);
+  assert.equal(inv.length,2);assert.equal(old.extra.tool_invocations.length,1);
+  context.chatMetadata={};assert.match(definition.action({queries:[{name:'铜钥匙'}]}),/无法查档/);
+});
+test('chat lookup receipts do not become floors or sever the paired user prompt',()=>{
+  const user={is_user:true,mes:'钥匙呢？'},receipt={is_system:true,mes:'工具回执',extra:{tool_invocations:[{name:tool}]}},reply={mes:'在她包里。'};
+  const chat=[user,receipt,reply];
+  assert.deepEqual(floorUserMessages(chat,2),[user]);
+  assert.deepEqual(pendingFloors(freshMemory(),chat),[2]);
+  assert.equal(userFingerprint(chat,2),userFingerprint([user,reply],1));
+});
+
+test('batch accepts fewer than the maximum, caps oversized requests and deduplicates exact names',()=>{
+  const {chat,memory}=fixture();
+  const a={name:'铜钥匙',kind:'items'},b={name:'灯塔',kind:'scenes'};
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[a]).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[a,a,b]).结果.length,2);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,Array(5).fill(a)).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,Array(6).fill(a)).单次最多,5);
+  const custom=memorySettings({retrieval:{maxQueries:2,maxCalls:3}});
+  assert.equal(lookupArchiveBatch(memory,chat,custom,[a,b]).结果.length,2);
+  assert.equal(lookupArchiveBatch(memory,chat,custom,[a,b,a]).单次最多,2);
+  assert.equal(memorySettings({retrieval:{maxQueries:500,maxCalls:0}}).retrieval.maxQueries,5);
+  assert.equal(memorySettings({retrieval:{maxQueries:500,maxCalls:0}}).retrieval.maxCalls,1);
+});
+
+test('call limit and schema update with settings and reset at reply boundary',()=>{
+  const {chat,memory}=fixture(),opts=memorySettings({retrieval:{modelLookup:true,maxQueries:3,maxCalls:2}});
+  let tool;
+  const context={chatMetadata:{[META_KEY]:memory},chat,getCurrentChatId:()=> 'a',isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool:def=>tool=def};
+  const controller=createArchiveTool(()=>context,()=>opts,()=>false);
+  controller.register(context);controller.begin('normal');
+  const input={queries:[{name:'铜钥匙'}]};
+  assert.equal(tool.parameters.properties.queries.maxItems,3);
+  assert.ok(tool.shouldRegister());
+  assert.ok(JSON.parse(tool.action(input)).结果);
+  controller.begin('normal');assert.ok(tool.shouldRegister());
+  assert.ok(JSON.parse(tool.action(input)).结果);
+  assert.equal(tool.shouldRegister(),false);
+  assert.match(tool.action(input),/上限/);
+  controller.clear();controller.begin('normal');assert.ok(tool.shouldRegister());
+  opts.retrieval.maxQueries=7;controller.register(context);
+  assert.equal(tool.parameters.properties.queries.maxItems,7);
+});
+
+test('host readiness is local and distinguishes an off switch from an unsupported route',()=>{
+  const ctx={chatCompletionSettings:{function_calling:false},eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool(){},isToolCallingSupported:()=>true};
+  assert.equal(archiveLookupAvailability(ctx),'host-disabled');
+  ctx.chatCompletionSettings.function_calling=true;
+  assert.equal(archiveLookupAvailability(ctx),'ready');
+  ctx.isToolCallingSupported=()=>false;
+  assert.equal(archiveLookupAvailability(ctx),'unsupported');
+  ctx.groupId='g';
+  assert.equal(archiveLookupAvailability(ctx),'group');
+  assert.equal(archiveLookupAvailability(null),'host-unavailable');
+});
+
+test('lookup failures return a safe result without ending the host reply',()=>{
+  const {chat,memory}=fixture(),settings=memorySettings({retrieval:{modelLookup:true}});
+  let tool;const broken={...memory,entityAliases:{}};
+  broken.entityAliases.self=broken.entityAliases;
+  const ctx={chatMetadata:{[META_KEY]:broken},chat,getCurrentChatId:()=>'a',
+    chatCompletionSettings:{function_calling:true},isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},
+    registerFunctionTool:def=>tool=def};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);c.register(ctx);c.begin('normal');
+  const res=JSON.parse(tool.action({queries:[{name:'铜钥匙'}]}));
+  assert.match(res.提示,/继续正文/);
+  assert.doesNotMatch(res.提示,/circular|TypeError/);
+  assert.equal(tool.shouldRegister(),false);
+});
+
+test('host tool registration failure disables only lookup and can recover',()=>{
+  const settings=memorySettings({retrieval:{modelLookup:true}});
+  const ctx={chatMetadata:{},getCurrentChatId:()=>'a',eventTypes:{TOOL_CALLS_PERFORMED:'x'},
+    isToolCallingSupported:()=>true,registerFunctionTool(){throw Error('host unavailable');}};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);
+  assert.doesNotThrow(()=>c.register(ctx));
+  assert.equal(c.status(),'host-unavailable');
+  assert.doesNotThrow(()=>c.begin('normal'));
+  ctx.registerFunctionTool=()=>{};
+  c.register(ctx);assert.equal(c.status(),'ready');
+});
+
+test('lookup uses active field-level corrections without attributing them to extraction floors',()=>{
+  const {chat,memory}=fixture(),id=deriveState(memory,chat).items[0].entity_id,q={name:'铜钥匙'};
+  const local=correctEntity(memory,chat,'items',id,{owner:'旅人',location:'背包',status:'随身'},{owner:true});
+  const read=(m)=>lookupArchiveBatch(m,chat,cfg,[q]).结果[0].结果;
+  assert.deepEqual(read(local).最近确认持有者,{值:'旅人',来源:'人工纠错'});
+  assert.deepEqual(read(local).最近确认位置,{值:'背包',来源:'人工纠错'});
+  chat.push({mes:'阿乙把铜钥匙放到木桌上。'});
+  const next=commitLeaf(local,3,messageFingerprint(chat[3]),normalizeDelta({summary:chat[3].mes,items:[
+    {op:'update',name:'铜钥匙',owner:'阿乙',location:'木桌',evidence:chat[3].mes}
+  ]},chat[3].mes),userFingerprint(chat,3));
+  assert.deepEqual(read(next).最近确认持有者,{值:'旅人',来源:'人工纠错'});
+  assert.deepEqual(read(next).最近确认位置,{值:'木桌',来源楼层:3,待核对:false});
+  assert.deepEqual(read(next).最近确认状态,{值:'随身',来源:'人工纠错'});
+  const cleared=correctEntity(next,chat,'items',id,{owner:''},{owner:true});
+  assert.equal(read(cleared).最近确认持有者,undefined);
+});
+
+test('lookup does not assert one record when the current branch has a recorded same-category conflict',()=>{
+  const chat=[{is_user:true,mes:'守门人呢？'},{mes:'守门人甲在场。'},{mes:'第二位守门人也来了。'}];
+  let memory=freshMemory();
+  for(const i of [1,2])memory=commitLeaf(memory,i,messageFingerprint(chat[i]),normalizeDelta({
+    summary:chat[i].mes,characters:[{op:'add',name:'守门人',presence:'present',evidence:chat[i].mes}],
+    items:i===1?[{op:'add',name:'守门人',owner:'旅人',evidence:chat[i].mes}]:[]
+  },chat[i].mes),userFingerprint(chat,i));
+  const batch=lookupArchiveBatch(memory,chat,cfg,[{name:' 守门人 '},{name:'守门人',kind:'items'}]).结果;
+  assert.deepEqual(batch[0].冲突类别,['人物']);
+  assert.equal(typeof batch[0].结果,'string');
+  assert.equal(batch[1].结果.最近确认持有者.值,'旅人');
+  chat[2]={mes:'没有第二个人。',swipe_id:1};
+  const result=lookupArchive(memory,chat,cfg,{name:'守门人',kind:'characters'}).结果;
+  assert.deepEqual(result.在场记录,{值:'在场',来源楼层:1,待核对:true});
+});
+
+test('one batch mixes archive, keyword and inclusive floor lookups with one shared item limit',()=>{
+  const {memory,chat}=fixture();
+  const q=[{name:'铜钥匙'},{kind:'summary',keyword:'转交给阿乙'},{kind:'summary',startFloor:1,endFloor:2}];
+  const mixed=lookupArchiveBatch(memory,chat,cfg,q).结果;
+  assert.equal(mixed[0].结果.最近确认持有者.值,'阿乙');
+  assert.deepEqual(mixed[1].结果,{摘要片段:'阿甲转交给阿乙。',层级:0,来源楼层:2});
+  assert.equal(mixed[2].结果.来源楼层,2);
+  assert.equal(lookupArchiveBatch(memory,chat,memorySettings({retrieval:{maxQueries:2}}),q).单次最多,2);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[q[1],{...q[1],keyword:' 转交给阿乙 '}]).结果.length,1);
+  assert.equal(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',startFloor:1}]).结果[0].结果.来源楼层,1);
+  assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'没发生的事'}]).结果[0].结果,/没有.*匹配/);
+});
+
+test('summary lookup never searches originals/manual notes or stale floor/chapter ancestors',()=>{
+  const {memory,chat}=fixture();
+  chat[1].mes='原文专用密语在这里';
+  // Build a fresh verified L0 whose summary intentionally omits the source phrase.
+  let m=commitLeaf(memory,1,messageFingerprint(chat[1]),normalizeDelta({summary:'银塔升起。'},chat[1].mes),userFingerprint(chat,1));
+  m.manual.summaries=[{id:'manual:1',text:'手记专用密语'}];
+  m.chapters=[
+    {id:'c1',children:['floor:1'],level:1,summary:'章节独有短语'},
+    {id:'c2',children:['c1','floor:2'],level:2,summary:'高层独有短语。转交给阿乙。'},
+    {id:'other',children:['floor:2'],level:1,summary:'独立章节短语。'}
+  ];
+  const search=(q)=>lookupArchiveBatch(m,chat,cfg,[{kind:'summary',...q}]).结果[0].结果;
+  assert.equal(search({keyword:'章节独有短语',startFloor:1}).来源楼层,1);
+  assert.deepEqual(search({keyword:'高层独有短语'}).来源楼层范围,[1,2]);
+  assert.match(search({keyword:'高层独有短语',startFloor:2}),/没有.*匹配/);
+  assert.match(search({keyword:'原文专用密语'}),/没有.*匹配/);
+  assert.match(search({keyword:'手记专用密语'}),/没有.*匹配/);
+  assert.equal(search({keyword:'转交给阿乙',startFloor:1,endFloor:2}).层级,0);
+  chat[1]={mes:'重抽后的新剧情。',swipe_id:1};
+  for(const keyword of ['银塔','章节独有短语','高层独有短语'])assert.match(search({keyword}),/没有.*匹配/);
+  assert.equal(search({keyword:'转交给阿乙'}).来源楼层,2);
+  assert.equal(search({keyword:'独立章节短语'}).层级,1);
+});
+
+test('summary range validates endpoints, recovers on sibling queries and clips around keyword',()=>{
+  const chat=[{mes:'原文不发送'}];
+  const summary='㍿'.repeat(65)+'前'.repeat(175)+'ＡＢＣ港打开'+'后'.repeat(240);
+  const memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary},chat[0].mes),userFingerprint(chat,0));
+  const bad=[{kind:'summary',endFloor:2},{kind:'summary',startFloor:2,endFloor:1},
+    {kind:'summary',startFloor:0,endFloor:200},{kind:'summary',startFloor:'0'}];
+  const batch=lookupArchiveBatch(memory,chat,cfg,[...bad,{kind:'summary',keyword:'abc港',startFloor:0,endFloor:199}]).结果;
+  batch.slice(0,4).forEach(q=>assert.match(q.结果,/有效楼层/));
+  const clip=batch[4].结果.摘要片段;
+  assert.match(clip,/ＡＢＣ港打开/);
+  assert.ok([...clip].length<=182);
+  assert.equal(batch[4].结果.来源楼层,0);
+});

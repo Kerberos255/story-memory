@@ -612,7 +612,7 @@ test('history search settings are simple, editable and retain defaults',()=>with
   walk(hits).find(x=>x.tag==='input').value='7';
   walk(sources).find(x=>x.tag==='input').value='0';
   find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
-  assert.deepEqual(saved.retrieval,{enabled:false,maxHits:7,maxSources:0});
+  assert.deepEqual(saved.retrieval,{enabled:false,modelLookup:false,maxQueries:5,maxCalls:1,maxHits:7,maxSources:0});
   const visible=walk(dialog).map(x=>String(x.textContent||'')).join('\n');
   assert.doesNotMatch(visible,/保留现有.*分层规则|内部实现|内部说明|代码实现|本地开发版|使用同一次检查结果|逐级融合旧摘要，保留原始记忆/);
 }));
@@ -654,19 +654,28 @@ test('memory retrieval groups historical and semantic search while hiding vector
  const retrieval=groups[2],inject=groups[3];
  assert.equal(retrieval.tag,'details');
  const sections=walk(retrieval).filter(x=>x.className==='sm-memory-search-section');
- assert.equal(sections.length,2);
+ assert.equal(sections.length,3);
  assert.deepEqual(sections.map(x=>walk(x).find(y=>y.tag==='strong')?.textContent),
-   ['历史检索','语义检索']);
+   ['历史检索','语义检索','工具检索']);
  const historyToggle=find(sections[0],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用历史检索'));
  const semanticToggle=find(sections[1],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用语义检索'));
+ const lookupToggle=find(sections[2],x=>x.tag==='label'&&walk(x).some(y=>y.textContent==='启用工具检索'));
+ assert.equal(find(lookupToggle,x=>x.tag==='input').checked,false);
  assert.ok(historyToggle&&semanticToggle,'each search mode has an independent toggle');
  assert.equal(find(historyToggle,x=>x.tag==='input').checked,true);
  assert.equal(find(semanticToggle,x=>x.tag==='input').checked,false);
- const config=find(retrieval,x=>x.className==='sm-memory-vector-config');
+ const config=find(retrieval,x=>x.className==='sm-memory-retrieval-config');
  assert.ok(config,'vector API settings are inside memory retrieval');
  assert.equal(config.tag,'details');
  assert.equal(config.open,false,'technical settings are collapsed by default');
  assert.equal(config.parent,sections[1]);
+ const toolConfig=find(sections[2],x=>x.className==='sm-memory-retrieval-config');
+ assert.equal(toolConfig.open,false,'tool limits are collapsed by default');
+ assert.equal(toolConfig.children[0].tag,'summary');
+ assert.ok(walk(toolConfig).some(x=>x.textContent==='工具检索配置'));
+ assert.deepEqual(walk(toolConfig).filter(x=>x.tag==='input').map(x=>x.value),['5','1']);
+ assert.ok(walk(toolConfig).filter(x=>x.tag==='input').every(x=>!x.disabled),'preconfigure without enabling');
+
  assert.equal(config.children[0].tag,'summary');
  assert.ok(walk(config).some(x=>x.textContent==='向量模型配置'));
  assert.ok(walk(config).some(x=>x.textContent==='Embedding API 密钥'));
@@ -694,8 +703,8 @@ test('memory retrieval groups historical and semantic search while hiding vector
  assert.ok(!Object.hasOwn(saved.injection,'vector'));
  const css=readFileSync(new URL('../style.css',import.meta.url),'utf8');
  assert.match(css,/\.sm-memory-search-section\{display:grid;gap:12px/);
- assert.match(css,/\.sm-memory-vector-config\{min-width:0;/);
- assert.match(css,/\.sm-memory-vector-config-body\{display:grid;gap:14px/);
+ assert.match(css,/\.sm-memory-retrieval-config\{min-width:0;/);
+ assert.match(css,/\.sm-memory-retrieval-config-body\{display:grid;gap:14px/);
  assert.match(css,/@media\(max-width:700px\)/);
  assert.match(css,/\.sm-fields-grid,\.sm-switch-grid\{grid-template-columns:1fr\}/);
 }));
@@ -721,7 +730,7 @@ test('memory retrieval keeps old saved retrieval and vector settings independent
  find(history,x=>x.tag==='input').checked=true;
  find(semantic,x=>x.tag==='input').checked=false;
  find(dialog,x=>x.tag==='button'&&x.textContent==='保存设置').fire('click');
- assert.deepEqual(saved.retrieval,{enabled:true,maxHits:7,maxSources:2});
+ assert.deepEqual(saved.retrieval,{enabled:true,modelLookup:false,maxQueries:5,maxCalls:1,maxHits:7,maxSources:2});
  assert.equal(saved.vector.enabled,false);
  assert.equal(saved.vector.model,'custom-embedding-model');
  assert.equal(saved.vector.key,'synthetic-vector-key');

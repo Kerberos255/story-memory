@@ -13,13 +13,25 @@ export function summaryTimeoutSeconds(channel){
 
 export const DEFAULT_SUMMARY_DELAY=1;
 
+export const ARCHIVE_LOOKUP_LIMITS=Object.freeze({
+  maxQueries:Object.freeze({min:1,max:10,defaultValue:5}),
+  maxCalls:Object.freeze({min:1,max:3,defaultValue:1}),
+});
+
+export function archiveLookupLimits(retrieval){
+  return Object.fromEntries(Object.entries(ARCHIVE_LOOKUP_LIMITS).map(([name,{min,max,defaultValue}])=>{
+    const value=retrieval?.[name];
+    return [name,Number.isSafeInteger(value)&&value>=min&&value<=max?value:defaultValue];
+  }));
+}
+
 export function defaultSettings() {
   return {
     enabled: true, autoSummary: false, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
     summary: {keepRecent:3,autoHide:false,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
-    retrieval: {enabled:true,maxHits:5,maxSources:3},
+    retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false,...archiveLookupLimits()},
     prompts: {summary:'',summaryFull:'',chapter:'',resummary2:'',overview:''},
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
   };
@@ -32,6 +44,7 @@ export function memorySettings(raw){
     summary:{...base.summary,autoHide:true,...raw.summary}};
   for(const key of ['api','extraction','injection','vector','retrieval','prompts'])
     merged[key]={...base[key],...raw[key]};
+  Object.assign(merged.retrieval,archiveLookupLimits(merged.retrieval));
   merged.api.timeoutSeconds=summaryTimeoutSeconds(raw.api);
   delete merged.api.timeout;
   delete merged.injection.retrieval;
@@ -76,6 +89,7 @@ export function floorUserMessages(chat,index){
   const users=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
+    if(m?.is_system&&m.extra?.tool_invocations?.some?.(x=>x?.name==='story_memory_lookup'))continue;
     if(!m?.is_user || (m.is_system&&!m.extra?.story_memory_hidden))break;
     users.unshift(m);
   }
@@ -526,6 +540,17 @@ export function clearEntityCorrection(memory,kind,id){
   const values={...memory.entityCorrections[kind]};delete values[id];
   return {...memory,entityCorrections:{...memory.entityCorrections,[kind]:values},revision:(Number(memory.revision)||0)+1};
 }
+// Shared by derivation and archive lookup; a correction is active per field.
+function newerThanCorrection(entity,correction,field){
+  const current=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
+  const recorded=correction?.sources?.[field];
+  return Number.isInteger(recorded)&&current>recorded;
+}
+export function activeEntityCorrection(memory,kind,entity,field){
+  const correction=memory.entityCorrections?.[kind]?.[entity.entity_id];
+  return correction?.values!=null&&Object.hasOwn(correction.values,field)&&
+    (correction.locks?.[field]===true||!newerThanCorrection(entity,correction,field));
+}
 const STATE_CHECKPOINT_INTERVAL=128;
 const stateCheckpointCache=new WeakMap();
 function cloneStateEntity(entity){
@@ -734,8 +759,8 @@ export function deriveState(memory,chat,validFloors=null) {
         let applied=0,stale=0;const lockedFields=[],lockConflicts=[];
         for(const [field,value] of Object.entries(correction.values)){
           const sourceVersion=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
-          const recorded=correction.sources?.[field],locked=correction.locks?.[field]===true;
-          const newer=Number.isInteger(recorded)&&sourceVersion>recorded;
+          const locked=correction.locks?.[field]===true;
+          const newer=newerThanCorrection(entity,correction,field);
           if(locked&&newer&&!Object.is(entity[field]??null,value??null))
             lockConflicts.push({field,floor:sourceVersion,extracted:entity[field]??null});
           // Locked fields retain the user's confirmed value; unlocked corrections yield to newer evidence.
