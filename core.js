@@ -19,7 +19,7 @@ export function defaultSettings() {
     summary: {keepRecent:3,autoHide:false,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
-    retrieval: {enabled:true,maxHits:5,maxSources:3},
+    retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false},
     prompts: {summary:'',summaryFull:'',chapter:'',resummary2:'',overview:''},
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
   };
@@ -76,6 +76,7 @@ export function floorUserMessages(chat,index){
   const users=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
+    if(m?.is_system&&m.extra?.tool_invocations?.some?.(x=>x?.name==='story_memory_lookup'))continue;
     if(!m?.is_user || (m.is_system&&!m.extra?.story_memory_hidden))break;
     users.unshift(m);
   }

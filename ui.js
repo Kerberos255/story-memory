@@ -1392,8 +1392,14 @@ export function mountUI(api){
     vectorConfig.append(vectorConfigHead,vectorConfigBody);
     semanticSection.append(vectorConfig);
 
+    const lookupSection=el('section','sm-memory-search-section');
+    const lookupHeading=el('div','sm-memory-search-heading');
+    lookupHeading.append(el('strong','','模型查档'),
+      el('small','','模型需要时查询当前聊天档案。需酒馆和主模型支持工具调用，无需向量 API。'));
+    const modelLookup=switchRow('允许模型查档',cfg.retrieval?.modelLookup===true);
+    lookupSection.append(lookupHeading,modelLookup.wrapper);
     box.append(accordion('retrieval','记忆检索','找回与当前剧情相关的旧信息',[
-      historySection,semanticSection
+      historySection,semanticSection,lookupSection
     ]));
     box.append(injectionPanel);
 
@@ -1483,7 +1489,7 @@ export function mountUI(api){
         delete next.injection.summary;
         delete next.injection.retrieval;
         delete next.injection.vector;
-        next.retrieval={enabled:retrievalEnabled.input.checked,
+        next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:modelLookup.input.checked,
           maxHits:retrievalEnabled.input.checked||String(recallCount.input.value)!==String(cfg.retrieval.maxHits)
             ?settingNumber(recallCount.input,'最多参考记忆',1,10):cfg.retrieval.maxHits,
           maxSources:retrievalEnabled.input.checked||String(sourceCount.input.value)!==String(cfg.retrieval.maxSources)

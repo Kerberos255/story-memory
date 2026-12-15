@@ -1,3 +1,4 @@
+import {createArchiveTool} from './archive-tool.js';
 import {chatScopeKey} from './chat-scope.js';
 import {memorySettings,staleHiddenIndices,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
@@ -22,6 +23,7 @@ let injectionRevision=0,hostStopping=false;
 let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
+const archiveTool=createArchiveTool(getContext,getSettings,()=>hostStopping);
 function getSettings(){
   return settings??=memorySettings(getContext()?.extensionSettings?.[SETTINGS_KEY]);
 }
@@ -53,6 +55,7 @@ function saveSettings(next){
   delete settings.injection.vector;
   ctx.extensionSettings[SETTINGS_KEY]=settings;ctx.saveSettingsDebounced?.();
   if(!settings.enabled)queue?.cancel(false);
+  if(!settings.enabled||settings.retrieval?.modelLookup!==true)archiveTool.clear();
   if(vectorIndexer){
     vectorIndexer.cancel();
     lastIndexedRevisionKey='';
@@ -248,6 +251,7 @@ async function onGeneration(key,scope){
 }
 const skipsRecall=type=>['quiet','impersonate','continue'].includes(String(type||'').toLowerCase());
 async function generateInterceptor(_chat,_contextSize,_abort,type){
+  archiveTool.filterPrompt(_chat,String(type||'').toLowerCase());
   if(hostStopping||String(type||'').toLowerCase()==='quiet')return;
   const ctx=getContext(),cfg=getSettings();
   if(!cfg.enabled||!ctx)return;
@@ -311,6 +315,7 @@ export function storyMemoryOnUpdate(){
 export async function storyMemoryOnDisable(){
   if(!hostStopping){
     hostStopping=true;
+    archiveTool.clear();
     vectorIndexer?.cancel();
     inject();
   }
@@ -346,6 +351,8 @@ function init(){
   const ctx=getContext();
   if(!ctx?.eventSource||!ctx?.chatMetadata||!ctx?.extensionSettings)return false;
   getSettings();
+  archiveTool.register(ctx);
+  if(ctx.eventTypes.TOOL_CALLS_PERFORMED)ctx.eventSource.on(ctx.eventTypes.TOOL_CALLS_PERFORMED,archiveTool.performed);
   vectorIndexer=new VectorIndexScheduler(getContext,getSettings,undefined,
     {onStatus:()=>ui?.updateVectorStatus?.()});
   queue=new SummaryQueue(getContext,()=>hostStopping?{enabled:false}:getSettings(),afterQueueChanged,
@@ -369,6 +376,7 @@ function init(){
     if(hostStopping)return;
     const live=getContext(),now=chatScopeKey(live);
     if(now!==lastChat){
+      archiveTool.clear();
       lastChat=now;lastGenerationInjection=null;
       queue.cancel(false);vectorIndexer.cancel();lastIndexedRevisionKey='';ui?.resetChatView?.();
     }
@@ -379,15 +387,17 @@ function init(){
   };
   ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED,onChatChanged);
   ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED,()=>{
+    archiveTool.clear();
     releaseGenerationInjection();
     rememberChatMessages();
     // Short delay lets the host finish persisting the final AI message.
     const live=getContext(), key=chatScopeKey(live), scope=live?.chatMetadata;
     setTimeout(()=>void onGeneration(key,scope),500);
   });
-  if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,releaseGenerationInjection);
+  if(ctx.eventTypes.GENERATION_STOPPED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED,()=>{archiveTool.clear();releaseGenerationInjection();});
   if(ctx.eventTypes.GENERATION_STARTED)ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED,async(type,_options,dryRun)=>{
     if(dryRun||hostStopping||String(type||'').toLowerCase()==='quiet')return;
+    archiveTool.begin(String(type||'').toLowerCase());
     releaseGenerationInjection();
     // Await recovery before the host filters hidden messages out of the prompt.
     await queue.protectOriginals(getContext()).catch(()=>{});
