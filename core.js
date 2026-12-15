@@ -27,8 +27,8 @@ export function archiveLookupLimits(retrieval){
 
 export function defaultSettings() {
   return {
-    enabled: true, autoSummary: false, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
-    summary: {keepRecent:3,autoHide:false,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
+    enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
+    summary: {keepRecent:3,autoHide:true,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
     injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
     retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false,...archiveLookupLimits()},
@@ -36,12 +36,12 @@ export function defaultSettings() {
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
   };
 }
-/** A saved pre-safety profile keeps even its historical implicit switches. */
+/** Fill missing defaults without replacing a saved switch choice. */
 export function memorySettings(raw){
   const base=defaultSettings();
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return base;
-  const merged={...base,...raw,autoSummary:raw.autoSummary??true,
-    summary:{...base.summary,autoHide:true,...raw.summary}};
+  const merged={...base,...raw,autoSummary:raw.autoSummary??base.autoSummary,
+    summary:{...base.summary,...raw.summary}};
   for(const key of ['api','extraction','injection','vector','retrieval','prompts'])
     merged[key]={...base[key],...raw[key]};
   Object.assign(merged.retrieval,archiveLookupLimits(merged.retrieval));
