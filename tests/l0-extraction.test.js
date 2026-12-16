@@ -102,7 +102,7 @@ test('disabled extraction never saves entities even when custom prompt and model
  const ctx={chat,getCurrentChatId:()=> 'l0-blocking',
    generateRaw:async()=>JSON.stringify({summary:'安娜拿了钥匙并决定调查。',
      items:[{op:'add',name:'银钥匙'}],characters:[{op:'add',name:'安娜'}],
-     scenes:[{op:'add',name:'城堡'}],plans:[{op:'add',name:'调查'}]})};
+     scenes:[{op:'add',name:'城堡',evidence:'在城堡取走银钥匙'}],plans:[{op:'add',name:'调查',evidence:'决定明天调查'}]})};
  const result=await summarizeFloor(1,ctx,freshMemory(),settings);
  assert.equal(result.delta.items.length,0);
  assert.equal(result.delta.characters.length,0);

@@ -45,10 +45,10 @@ test('long floor summarizes each chunk and keeps its earliest item and latest ch
         evidence:'守门人送出铜钥匙'}]});
     }
     if(text.includes('结局：艾琳接过银盒。')){
-      return JSON.stringify({summary:'艾琳收到银盒',characters:[{op:'add',name:'艾琳'}],
+      return JSON.stringify({summary:'艾琳收到银盒',characters:[{op:'add',name:'艾琳',evidence:'艾琳接过银盒'}],
         items:[{op:'add',name:'银盒',evidence:'艾琳接过银盒'}]});
     }
-    return JSON.stringify({summary:'走过长廊',scenes:[{op:'add',name:'城堡长廊'}]});
+    return JSON.stringify({summary:'走过长廊',scenes:[{op:'add',name:'城堡长廊',evidence:'城堡长廊与细雨'}]});
   };
   const outcome=await summarizeFloor(1,ctx,freshMemory(),settings);
   assert.ok(prompts.length>2,'several source requests plus a final merge');
@@ -117,7 +117,7 @@ test('verified context-length rejection automatically splits the affected part a
   const settings=defaultSettings();
   settings.api={...settings.api,mode:'custom',url:'https://example.invalid/v1',
     model:'synthetic',key:'synthetic-test-only'};
-  const ctx={chat:[{is_user:true,mes:'开始'},{is_user:false,mes:'开头。'+('长段故事。'.repeat(1900))+'终点。'}],
+  const ctx={chat:[{is_user:true,mes:'开始'},{is_user:false,mes:'开头。'+('记录册仍在。'.repeat(1900))+'终点。'}],
     getRequestHeaders:()=>({'Content-Type':'application/json'})};
   let tooLarge=0,succeeded=0;
   globalThis.fetch=async (_url,{body})=>{
@@ -126,7 +126,7 @@ test('verified context-length rejection automatically splits the affected part a
     if(content.length>6000){tooLarge++;return {ok:false,status:413};}
     succeeded++;
     return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({
-      summary:'根据分段确认的剧情',items:[{op:'add',name:'记录册'}]
+      summary:'根据分段确认的剧情',items:[{op:'add',name:'记录册',evidence:'记录册仍在'}]
     })}}]})};
   };
   try{

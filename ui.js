@@ -726,6 +726,23 @@ export function mountUI(api){
     queryRow.append(query,button('搜索',()=>applyQuery(/^#[0-9]+$/.test(query.value.trim())),'sm-btn'));
     queryRow.append(button('清空',()=>{query.value='';applyQuery();query.focus?.();},'sm-btn'));
     body.append(toolbar,queryRow,timelineRegion);refreshTimeline();
+    const incomplete=state.timeline.filter(e=>e.archivesIncomplete);
+    if(incomplete.length){
+      const panel=el('div','sm-pending-box'),heading=el('div','sm-pending-heading'),row=el('div','sm-pills');
+      heading.append(el('strong','','档案未完整整理'),el('span','sm-pending-count',incomplete.length+' 楼'));
+      const help=el('p','sm-help','摘要已保留，原文未隐藏。可重新整理对应楼层。');
+      for(const entry of incomplete){
+        const i=entry.sourceIndex,busy=api.queue.activeIndex===i||api.queue.jobs?.some(job=>job.index===i);
+        const retry=button('#'+i+' · '+(busy?'整理中':'重新整理'),()=>api.queue.retryArchives(i),'sm-pill');
+        retry.disabled=!cfg.enabled||busy;
+        row.append(retry);
+      }
+      panel.append(heading,help,row);
+      const latest=incomplete.map(e=>[e.sourceIndex,mem.tasks?.[e.sourceIndex]])
+        .filter(([,task])=>task?.status==='failed').sort((a,b)=>(b[1].updatedAt||0)-(a[1].updatedAt||0))[0];
+      if(latest)panel.append(el('p','sm-help', '#'+latest[0]+(latest[1].code==='archive_retry_incomplete'?' 未补齐，已保留原结果。':' 重新整理失败，已保留原结果。')));
+      body.append(panel);
+    }
     const skipped=Object.keys(mem.skippedFloors||{}).map(Number).filter(i=>
       mem.skippedFloors[i]?.fingerprint===messageFingerprint(ctx?.chat?.[i])&&
       mem.skippedFloors[i]?.userFingerprint===userFingerprint(ctx.chat,i)).sort((a,b)=>a-b);

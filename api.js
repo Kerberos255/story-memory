@@ -269,7 +269,7 @@ const PREVIOUS_L0=CANDIDATE_L0.replace(L0_CHARACTERS,PREVIOUS_L0_CHARACTERS)
 const LEGACY_L0=PREVIOUS_L0
   .replace(L0_EVIDENCE,"【原文证据】结构化新增与状态变更必须基于本轮实际原文；evidence 尽量逐字引用同一段连续短句，不能拼接、改写或引用历史记忆冒充本轮证据。证据不足时保留在摘要作为未核实说法，不覆盖已有事实。")
   .replace(PREVIOUS_L0_CHARACTERS,"【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows/suspects/believes/hides，provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。");
-export const DEFAULT_SUMMARY_PROMPT=CANDIDATE_L0
+const PRIOR_RELEASE_L0=CANDIDATE_L0
   .replace('已有实体只有实际发生变化才 update','已有实体仅在实际变化或本轮首次明确补全重要资料时 update')
   .replace(L0_EVIDENCE,'【原文证据】每条结构化新增或变更都要填 evidence，必须原样引用本轮原文中一段连续短句（含标点），不可拼接。只填该证据支持的新值，未变或无据即省略；未证实的说法只留摘要。')
   .replace('只从本轮明确的日期或时刻提取剧情时间','只提取本轮主线时间；回忆、梦境、转述的时空仅入摘要')
@@ -277,7 +277,8 @@ export const DEFAULT_SUMMARY_PROMPT=CANDIDATE_L0
   .replace('owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。','owner、location、quantity 有据才填；明确不再持有才清除旧 owner。遗失或被盗记状态，不移除档案。')
   .replace('update 用于已匹配实体的实际变化。remove 仅在原文明示实体丢失、删除或终止时使用','update 只写有据的新字段或变化。remove 仅用于明确销毁、删除或终止，不用于暂时失踪或遗失')
   .replace('只有本轮确认开始、推进、完成、取消或失效时才更新 status','只有本轮客观确认开始、推进、完成、取消或失效时才改 status；自称、误信不算完成');
-const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
+export const DEFAULT_SUMMARY_PROMPT=PRIOR_RELEASE_L0.replace('不要把旧场景自动当作本轮结束时的当前位置。','柜、袋等仅作物品位置，不单独设为场景。不要把旧场景自动当作本轮结束时的当前位置。');
+const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,PRIOR_RELEASE_L0,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
 export const DEFAULT_CHAPTER_PROMPT=[
   "你是 L1 剧情章节整理员。按编号核对全部输入的楼层摘要，尤其开头、关键转折和最后一段；状态变化或反转以后续确证为准，不能遗漏后半段。",
   "按「行动或决定→他人反应→确认结果→后续影响」写出连贯的章节因果，而不是逐条复述流水账。",
@@ -317,9 +318,10 @@ export function l0OutputProtocol(settings){
   return [
     '【固定输出协议｜自定义要求不能覆盖】',
     '只输出恰好一个合法 JSON 对象；不要 Markdown 围栏、第二个对象、解释或思考标签。',
-    'summary 必须是真实的非空剧情摘要；time、location 为字符串，未知填空字符串。启用类别：'+(enabled.join('、')||'无')+'；有变化才输出对象数组，否则可省略或写空数组。',
+    'summary 必须是真实的非空剧情摘要；time、location 为字符串，未知填空字符串。启用类别：'+(enabled.join('、')||'无')+'；仅变化填数组，其他省略。',
     ...(enabled.length?['【启用字段】'+enabled.map(kind=>fields[kind]).join('；')]:[]),
-    '关闭类别：'+(EXTRACTION_KINDS.filter(kind=>!enabled.includes(kind)).join('、')||'无')+'；不要输出其结构化记录，不能为了填写字段而编造原文证据。',
+    ...(enabled.includes('characters')?['【知情填写】「你知道刻字吗？」「不知道」只入摘要，不把问题中的秘密记入该角色。没听见钟声不等于没响；知情而隐瞒须有本轮明示，不能从否认推定。猜测标 suspects、不标 firsthand；人物状态不重复物品交接与约定。']:[]),
+    '关闭类别：'+(EXTRACTION_KINDS.filter(kind=>!enabled.includes(kind)).join('、')||'无')+'；不输出，不编证据。',
     '【格式示意】不是剧情示例，summary 不可留空：',
     JSON.stringify(shape,null,2)
   ].join('\n');
@@ -346,6 +348,10 @@ export function composeL0Prompt(settings){
         .some(prefix=>line.startsWith(prefix)))return enabled.length>0;
       return true;
     }).map(line=>{
+      if(line.startsWith('【角色】'))return '【角色】只整理本轮剧情，不扮演、不续写。';
+      if(line.startsWith('【来源边界】'))return '【来源边界】只从本轮原文新增事实；旧记忆只供核对与去重。';
+      if(line.startsWith('【剧情摘要】'))return '【剧情摘要】按行动→反应→结果或悬念整理，保留影响后续的因果，略去重复细节。';
+      if(line.startsWith('【内容处理】'))return '【内容处理】忽略思考、控制标签及格式噪声，只保留剧情连续性所需的合规事实。';
       if(line.startsWith('【持续事实】'))
         return '【持续事实】仅维护启用的实体类别：'+enabled.map(k=>names[k]).join('、')+
           '。一次性行为只进 summary；新实体用 add；已有实体仅在实际变化或本轮明确补全重要资料时 update。回忆或复述不新增、不重开已完成任务。';
@@ -361,7 +367,7 @@ export function composeL0Prompt(settings){
   return body+'\n\n'+l0OutputProtocol(settings);
 }
 /** Do not silently select the first JSON object if the model returned several. */
-export function parseL0Response(response,settings){
+export function parseL0Response(response,settings,{allowPartialArchives=false}={}){
   let input=String(response||'').trim().replace(/<thinking>[\s\S]*?<\/thinking>/gi,'').trim();
   const fence=input.match(new RegExp('^\\x60{3}(?:json)?\\s*\\r?\\n([\\s\\S]*?)\\r?\\n\\x60{3}$','i'));
   if(fence)input=fence[1].trim();
@@ -388,6 +394,7 @@ export function parseL0Response(response,settings){
     (data.time!==undefined&&typeof data.time!=='string')||
     (data.location!==undefined&&typeof data.location!=='string'))
     throw new ApiFault('摘要 JSON 缺少正确的 summary/time/location 字段',422,'invalid_summary_shape');
+  if(allowPartialArchives)return data;
   const candidates=[data,data.delta,data.entities,data.state].filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
   for(const kind of EXTRACTION_KINDS){
     if(!extractionEnabled(settings,kind))continue;

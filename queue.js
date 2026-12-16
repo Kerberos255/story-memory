@@ -24,17 +24,18 @@ export class SummaryQueue{
     this.retryTimer=null;this.chatKey=this.currentKey();
     if(notify)this.onChange?.();
   }
-  enqueue(indices,automatic=false,trial=false){
+  enqueue(indices,automatic=false,trial=false,archiveRetry=false){
     const ctx=this.getContext();if(!ctx||!this.getSettings().enabled)return;
     const key=this.currentKey();if(!key)return;
     if(this.chatKey!==key)this.cancel();
     for(const index of indices){
       if(!Number.isInteger(index)||index<0||!messageFingerprint(ctx.chat?.[index]))continue;
       if(this.activeIndex===index&&this.busy)continue;
-      if(!this.jobs.some(j=>j.index===index))this.jobs.push({index,key,automatic,trial});
+      if(!this.jobs.some(j=>j.index===index))this.jobs.push({index,key,automatic,trial,archiveRetry});
     }
     this.onChange?.();void this.drain();
   }
+  retryArchives(index){this.enqueue([index],false,false,true);}
   enqueueTrial(index){this.enqueue([index],false,true);}
   enqueueMissing(limit=100){
     const ctx=this.getContext();if(!ctx)return;
@@ -256,20 +257,21 @@ export class SummaryQueue{
       }
     }finally{this.busy=false;this.activeJob=null;this.abort=null;this.armRetry();this.onChange?.();}
   }
-  async summarize({index,key,automatic=false,trial=false}){
+  async summarize({index,key,automatic=false,trial=false,archiveRetry=false}){
     let ctx=this.getContext();
     if(!ctx||key!==this.currentKey())return;
     const fingerprint=messageFingerprint(ctx.chat?.[index]);
     const userFp=userFingerprint(ctx.chat,index);
     if(!fingerprint)return;
     let memory=peekMemory(ctx);
-    if(leafValid(memory,ctx.chat,index))return;
+    const alreadyValid=leafValid(memory,ctx.chat,index);
+    if(archiveRetry?(!alreadyValid||!memory.leaves[index].archivesIncomplete):alreadyValid)return;
     const settings=this.getSettings();
     const previous=taskForFloor(memory,ctx.chat,index);
     const autoRetries=automatic?Math.max(0,Number(previous?.autoRetries)||0):0;
     const attempts=automatic?Math.max(0,Number(previous?.attempts)||0):0;
     const controller=new AbortController();this.abort=controller;
-    const maxRetries=trial?0:Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
+    const maxRetries=trial||archiveRetry?0:Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
     for(let attempt=0;attempt<=maxRetries;attempt++){
       if(key!==this.currentKey()||controller.signal.aborted)return;
       memory=copyTasks(peekMemory(this.getContext()));
@@ -296,6 +298,12 @@ export class SummaryQueue{
         if(key!==this.currentKey()||controller.signal.aborted)return;
         ctx=this.getContext();
         if(messageFingerprint(ctx?.chat?.[index])!==fingerprint||userFingerprint(ctx.chat,index)!==userFp)return;
+        if(archiveRetry&&parsed.archivesIncomplete){
+          // Keep the first good summary and deltas until a full replacement succeeds.
+          const retained=copyTasks(peekMemory(ctx));
+          retained.tasks[index]={status:'failed',code:'archive_retry_incomplete',fingerprint,userFingerprint:userFp,updatedAt:Date.now()};
+          writeMemory(ctx,retained);this.onChange?.();return;
+        }
         memory=commitLeaf(peekMemory(ctx),index,fingerprint,parsed,userFp,true);
         writeMemory(ctx,memory);this.onChange?.();
         if(!trial){await this.hideCompleted(key);await this.maybeChapter(key);}
@@ -304,7 +312,7 @@ export class SummaryQueue{
         if(key!==this.currentKey()||controller.signal.aborted)return;
         const retryable=isTransient(err);
         if(retryable&&attempt<maxRetries){await sleep(900*(attempt+1));continue;}
-        const canRecover=!trial&&(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
+        const canRecover=!trial&&!archiveRetry&&(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
         memory=copyTasks(peekMemory(this.getContext()));
         const checkpoint=taskForFloor(memory,ctx.chat,index)?.checkpoint;
         memory.tasks[index]={status:canRecover?'cooldown':'failed',

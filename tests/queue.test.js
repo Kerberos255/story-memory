@@ -64,13 +64,14 @@ test('queue commits a validated summary and reprocessing does nothing',async()=>
 });
 test('manual backfill also updates items, scenes and characters, but skips completed floors',async()=>{
   const f=fixture(),oldFetch=globalThis.fetch;let calls=0;
+  f.ctx.chat[1].mes='主角拿着铜钥匙走进高窗大厅，守门人看见主角进门。';
   globalThis.fetch=async()=>{
     calls++;
     return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({
       summary:'角色拿着钥匙进入古堡',
-      items:[{op:'add',name:'铜钥匙',owner:'主角'}],
-      scenes:[{op:'add',name:'古堡大厅',description:'有高窗的大厅'}],
-      characters:[{op:'add',name:'守门人',status:'看见主角进门'}]
+      items:[{op:'add',name:'铜钥匙',owner:'主角',evidence:'主角拿着铜钥匙'}],
+      scenes:[{op:'add',name:'古堡大厅',description:'有高窗的大厅',evidence:'走进高窗大厅'}],
+      characters:[{op:'add',name:'守门人',status:'看见主角进门',evidence:'守门人看见主角进门'}]
     })}}]})};
   };
   try{
@@ -226,12 +227,13 @@ test('deleting a hidden generated leaf restores excluded AI and corresponding us
 
 test('one-floor-at-a-time manual backfill persists character and item changes',async()=>{
   const f=fixture(),oldFetch=globalThis.fetch;let call=0;
+  f.ctx.chat[1].mes='主角拿到铜钥匙并见到守门人。';
   f.ctx.chat.push({is_user:true,mes:'守门人带着大家到了大厅。'},
-    {is_user:false,mes:'守门人走进古堡大厅，取出了第二件物品。',swipe_id:0});
+    {is_user:false,mes:'守门人走进古堡大厅，取出了银杯。',swipe_id:0});
   globalThis.fetch=async()=>{
     const data=++call===1?
-      {summary:'主角拿到铜钥匙',delta:{items:[{op:'add',name:'铜钥匙',owner:'主角'}],characters:[{op:'add',name:'守门人'}]}}:
-      {summary:'守门人带大家到大厅',entities:{scenes:[{op:'add',name:'古堡大厅'}],items:[{op:'add',name:'银杯'}]}};
+      {summary:'主角拿到铜钥匙',delta:{items:[{op:'add',name:'铜钥匙',owner:'主角',evidence:'主角拿到铜钥匙'}],characters:[{op:'add',name:'守门人',evidence:'见到守门人'}]}}:
+      {summary:'守门人带大家到大厅',entities:{scenes:[{op:'add',name:'古堡大厅',evidence:'走进古堡大厅'}],items:[{op:'add',name:'银杯',evidence:'取出了银杯'}]}};
     return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(data)}}]})};
   };
   try{
@@ -279,9 +281,9 @@ test('manual queue commits long floor entities only after all extraction and mer
     const merge=payload.messages[0].content.includes('同一楼层按时间顺序提取');
     const story=merge?{summary:'携带蓝色地图，在山路最后遇见引路人。'}:
       content.includes('原文 1/')?
-        {summary:'拿到蓝色地图',items:[{op:'add',name:'蓝色地图'}]}:
+        {summary:'拿到蓝色地图',items:[{op:'add',name:'蓝色地图',evidence:'开头拿到蓝色地图。'}]}:
         content.includes('最后遇见引路人。')?
-          {summary:'遇见引路人',characters:[{op:'add',name:'引路人'}]}:
+          {summary:'遇见引路人',characters:[{op:'add',name:'引路人',evidence:'最后遇见引路人。'}]}:
           {summary:'山路经过'};
     return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify(story)}}]})};
   };
