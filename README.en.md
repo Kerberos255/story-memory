@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · English
 
-The brass key has changed hands three times, and no one has shown up at the old clock. Hundreds of messages later, who remembers what happened?
+Your character returns home, but the model has forgotten who they were supposed to meet at the ferry landing.
 
-**Story Memory** is a SillyTavern extension that turns past events into summaries and records. You can go back and find a thread yourself, or let the model look things up as it writes the next reply.
+**Story Memory** is a SillyTavern extension that organizes long chats into story summaries and records. You can revisit earlier scenes, and the model can look up details while writing the next reply.
 
 ![Story Memory timeline showing summaries by message, with search and a grouped view](docs/screenshots/timeline.png)
 
-## Install it and try one summary
+## Installation and setup
 
 1. Use **SillyTavern 1.13.2 or later**. Go to **Extensions → Install Extension** and paste `https://github.com/Kerberos255/story-memory`.
 2. Open a chat with an AI reply and click **✦ 剧情记忆** (Story Memory) above the message box. Refresh once if the button doesn't appear after installation.
@@ -16,10 +16,10 @@ The brass key has changed hands three times, and no one has shown up at the old 
 
 Automatic summaries and automatic hiding are on for new installs. Opening an existing chat can catch up on up to five replies. Older messages are hidden only when a complete memory can take their place, and the original text is not deleted. Turn both off in **设置 → 摘要设置** (Settings → Summary Settings) if you prefer to start manually. Updates keep your settings.
 
-## Find an old thread
+## Timeline and records
 
 - **Revisit a scene.** Search the timeline or enter a message number such as `#42`. Check the original message, edit the summary, or delete it. Switch to the grouped view when you want to skim a longer stretch of the story.
-- **See who last had the key.** Search the item list by name or alias and check the holder, location, and source. Characters, places, and plans each have their own view. Correct a record or lock a field you don't want updated automatically. A last-known location isn't presented as a confirmed current one.
+- **Check an item's last known holder or location.** Search the item list by name or alias and check the holder, location, and source. Characters, places, and plans each have their own view. Correct a record or lock a field you don't want updated automatically. A last-known location isn't presented as a confirmed current one.
 - **Check the source for a place or plan.** A place without a description can show a quotation and its message number. Expand a plan to see the source text for its latest recorded change when available.
 - **See what the next reply can draw on.** Open **设置 → 记忆发送 → 预览发送内容** (Settings → Memory Sending → Send Preview). See which records would be sent in detail, listed by name, or left out. Expand **角色知情记录** (Character Knowledge Records) to see what a character is recorded as knowing, hearing, or suspecting, and where it came from. This view doesn't change what gets sent or hide information from the model.
 
@@ -29,21 +29,21 @@ Automatic summaries and automatic hiding are on for new installs. Opening an exi
 
 *The screenshots show the Chinese interface; this guide includes the matching button labels.*
 
-## How the model finds past details
+## Memory retrieval
 
-### Automatic recall: relevant notes go with the normal reply
+### Automatic recall
 
 History search is on by default. Story Memory picks relevant notes from the current chat's records and includes them in the normal request. You don't need tool lookup or an embedding service for this.
 
 To send less, open **记忆发送** (Memory Sending), lower the length limit, or turn off specific record categories. The default cap is **16,000 tokens**, subject to the context room SillyTavern has available. Use the preview to check the effect of your changes.
 
-### Semantic search: find the same idea in different words
+### Semantic search
 
 Suppose you mention “the promise by the clock tower” but the notes say “meet by the old clock.” To search by meaning, turn on **启用语义检索** (Semantic Search) under **设置 → 记忆检索** (Settings → Memory Retrieval), then open **向量模型配置** (Vector Model Settings) to enter your embedding service URL, key, and model. Semantic search and reranking start off. Local search stays available if the embedding service is slow or unavailable.
 
-### Tool lookup: let the model check a missing detail
+### Tool lookup
 
-If the brass key didn't come through automatic recall, the model can check its item record and look up the summary where it appeared. Tool lookup works with or without semantic search.
+If automatic recall leaves out an old nautical chart, the model can look up the chart by name to check its last recorded holder, or search the summaries for the handover. Tool lookup can be enabled on its own or alongside semantic search.
 
 1. Enable **Function Calling** in SillyTavern's **AI Response Configuration**. Your main chat model and API provider both need to support tools.
 2. In Story Memory, open **设置 → 记忆检索** (Settings → Memory Retrieval) and switch on **启用工具检索** (Tool Lookup). It's off by default and works only in one-on-one chats. If the switch is unavailable, check the requirements in step 1.
@@ -54,22 +54,23 @@ The default is **1 lookup per reply, with up to 5 queries per lookup**, shared b
 
 ![Memory Retrieval settings with separate switches for semantic search and tool lookup](docs/screenshots/retrieval.png)
 
-## Choose how to summarize
+## Summary settings
 
 - **Control the pace.** In **摘要设置** (Summary Settings), choose how long to wait before summarizing and how many recent messages to keep visible. Automatic catch-up handles up to five messages per turn; manual catch-up has no such cap.
 - **Use a different model for summaries.** Under **摘要 API** (Summary API), choose **独立副 API** (Separate Summary API). Set its URL, key, and model without changing the main chat connection. The default timeout is 180 seconds and can be changed.
 - **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries. If the separate API reports that a summary was cut off, Story Memory keeps the original text and stops retrying automatically. Adjust the output limit before retrying manually.
 
-## Where your data goes
+## Data storage and API requests
 
 - **Memories stay with the chat.** Manual or automatic summaries send the relevant story text and background to whichever API you chose for summaries.
 - **Regular replies use the main API.** Selected memories go with the request. When the model looks something up, the result goes to the main API to finish the current reply. Results remain in the local chat record; the extension doesn't resend old results or delete the original messages.
 - **Semantic search and reranking use your configured service only when enabled.** The browser sends the text needed for retrieval and caches the vector index locally. It doesn't contact the prefilled `https://api.siliconflow.cn/v1` when both options are off.
 - Separate summary and embedding API keys are saved in extension settings. Don't share backups that contain keys. Refreshing the separate API's model list sends no story text.
 
-## Restore hidden messages before disabling or removing the extension
+## Restoring hidden messages
 
-If you used automatic hiding, turn it off first. For each chat you want to restore, open **摘要** (Summaries), click **恢复已隐藏正文** (Restore Hidden Messages), and refresh to check. Do this before disabling, uninstalling, or rolling back. Hiding doesn't delete messages, and restoring them doesn't delete summaries. The extension doesn't go through your other chats for you.
+- **Turning the extension off:** Turn off the main **剧情记忆** (Story Memory) switch and save to restore messages hidden by the extension in the current chat. Summaries are kept. Turning off automatic hiding alone does not restore messages that are already hidden.
+- **Before uninstalling or rolling back:** Keep the extension installed with its main switch off. Open each chat you want to restore and check that its original messages are visible. If any are still hidden, open **摘要** (Summaries) and click **恢复已隐藏正文** (Restore Hidden Messages).
 
 ## Developer tests
 
