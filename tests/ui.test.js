@@ -1919,6 +1919,9 @@ test('plans omit model status badges and chat-wide pending labels and characters
     const plan=card(name); plan.open=true; plan.fire('toggle');
     assert.equal(find(plan,x=>x.className?.startsWith('sm-record-status')),undefined);
     assert.equal(find(plan,x=>/新剧情尚未整理|记录状态/.test(x.textContent||'')),undefined);
+    assert.equal(walk(plan).some(x=>x.textContent===dinner.status),false);
+    if(name==='晚餐')assert.equal(find(plan,x=>x.className==='sm-plan-quote')?.textContent,'还在等晚餐');
+    else assert.equal(find(plan,x=>x.className==='sm-plan-quote'),undefined);
   }
 }));
 
@@ -2591,4 +2594,33 @@ test('preview length failure never claims memory was not sent on a real turn',()
   assert.match(find(modal,x=>x.className==='sm-preview-counter').textContent,/暂无法预览发送内容/);
   assert.equal(find(modal,x=>x.tag==='textarea').value,'暂无法预览发送内容。');
   assert.doesNotMatch(walk(modal).map(x=>x.textContent).join(' '),/没有发送|上轮未发送/);
+}));
+
+test('archive views show full expanded status and actual plan source without rewriting old records',()=>withUI(body=>{
+  const chat=[{is_user:false,mes:'青签收进铁柜，边缘轻微磨损。雨打在石阶上。叶禾怀疑有人换过账。',swipe_id:0},
+    {is_user:false,mes:'叶禾对陆巡说：今晚的碰面取消，没有另约。',swipe_id:0}];
+  const status='边缘轻微磨损，试读刻字时仍有一小段不清楚。';
+  let memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary:'登记线索',
+    items:[{op:'add',name:'青签',status,location:'铁柜',evidence:'青签收进铁柜，边缘轻微磨损。'}],
+    scenes:[{op:'add',name:'山门',evidence:'雨打在石阶上。'}],
+    characters:[{op:'add',name:'叶禾',evidence:'叶禾怀疑有人换过账。',knowledge:[
+      {fact:'有人换过账。',stance:'suspects',provenance:'unknown',evidence:'叶禾怀疑有人换过账。'},
+      {fact:'有人换过账!',stance:'suspects',provenance:'unknown',evidence:'叶禾怀疑有人换过账。'},
+      {fact:'听门房说账册被换了',stance:'knows',provenance:'secondhand',evidence:'叶禾怀疑有人换过账。'}]}],
+    plans:[{op:'add',name:'晚上碰面',description:'去复核账册。',evidence:'叶禾怀疑有人换过账。'}]}));
+  memory=commitLeaf(memory,1,messageFingerprint(chat[1]),normalizeDelta({summary:'改变约定',
+    plans:[{op:'update',name:'晚上碰面',status:'已取消',evidence:'今晚的碰面取消，没有另约。'}]}));
+  const before=JSON.stringify(memory);
+  const view=mountUI({context:()=>({chat,getCurrentChatId:()=> 'archive-polish'}),memory:()=>memory,settings:defaultSettings,
+    queue:{busy:false,enqueueMissing(){}}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  const nav=name=>find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent===name)).fire('click');
+  nav('物品');assert.equal(find(dialog,x=>x.className==='sm-entity-fact-value')?.textContent,status);
+  nav('场景');assert.equal(find(dialog,x=>x.textContent==='暂无详情'),undefined);
+  nav('角色');assert.deepEqual(walk(dialog).filter(x=>x.className==='sm-knowledge-badge').map(x=>x.textContent),['怀疑','知道']);
+  assert.equal(find(dialog,x=>x.className==='sm-knowledge-origin').textContent,'转述');
+  nav('计划');assert.equal(find(dialog,x=>x.className==='sm-plan-quote').textContent,'今晚的碰面取消，没有另约。');
+  assert.equal(find(dialog,x=>x.className==='sm-plan-earlier').textContent,'早期记录');
+  assert.equal(find(dialog,x=>x.textContent==='已取消'),undefined);
+  assert.equal(JSON.stringify(memory),before);
 }));

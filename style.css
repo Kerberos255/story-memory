@@ -719,9 +719,15 @@
 .sm-entity-panel-content .sm-entity-version-list{padding:0}
 .sm-knowledge-wrap{display:grid;gap:7px;padding:0 15px 12px}
 .sm-knowledge-title{font-size:var(--sm-type-meta);font-weight:650;color:var(--muted)}
-.sm-knowledge-list{display:flex;flex-wrap:wrap;gap:6px}
+.sm-knowledge-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.sm-knowledge-row{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:8px;min-width:0}
+.sm-knowledge-content{font-size:var(--sm-type-body);line-height:1.55;overflow-wrap:anywhere;color:var(--fg-weak)}
+.sm-knowledge-origin{display:inline-block;margin-inline-start:6px;font-size:var(--sm-type-meta);color:var(--muted);white-space:nowrap}
+.sm-plan-source{margin:0 15px 12px;padding:8px 10px;border-inline-start:2px solid var(--edge-strong);background:var(--surface-alt);min-width:0}
+.sm-plan-quote{margin:4px 0 0;color:var(--fg-weak);font-size:var(--sm-type-body);line-height:1.6;overflow-wrap:anywhere}
+.sm-plan-earlier{display:block;margin:0 15px 3px;color:var(--muted);font-size:var(--sm-type-meta)}
 .sm-knowledge-badge{max-width:100%;border:1px solid var(--edge);border-radius:6px;
-  font-size:var(--sm-type-meta);line-height:1.5;padding:4px 8px;overflow-wrap:anywhere;background:var(--surface-alt)}
+  font-size:var(--sm-type-meta);line-height:1.5;padding:2px 6px;white-space:nowrap;background:var(--surface-alt)}
 .sm-knowledge-badge[data-stance=knows]{color:#65dba7;border-color:color-mix(in srgb,#46bd87 30%,var(--edge))}
 .sm-knowledge-badge[data-stance=suspects]{color:#e4b970;border-color:color-mix(in srgb,#dba65e 28%,var(--edge))}
 .sm-knowledge-badge[data-stance=believes]{color:#d0aaff;border-color:color-mix(in srgb,#ad82d7 28%,var(--edge))}

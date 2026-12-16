@@ -277,8 +277,18 @@ const PRIOR_RELEASE_L0=CANDIDATE_L0
   .replace('owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。','owner、location、quantity 有据才填；明确不再持有才清除旧 owner。遗失或被盗记状态，不移除档案。')
   .replace('update 用于已匹配实体的实际变化。remove 仅在原文明示实体丢失、删除或终止时使用','update 只写有据的新字段或变化。remove 仅用于明确销毁、删除或终止，不用于暂时失踪或遗失')
   .replace('只有本轮确认开始、推进、完成、取消或失效时才更新 status','只有本轮客观确认开始、推进、完成、取消或失效时才改 status；自称、误信不算完成');
-export const DEFAULT_SUMMARY_PROMPT=PRIOR_RELEASE_L0.replace('不要把旧场景自动当作本轮结束时的当前位置。','柜、袋等仅作物品位置，不单独设为场景。不要把旧场景自动当作本轮结束时的当前位置。');
-const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,PRIOR_RELEASE_L0,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
+const PREVIOUS_RELEASE_L0=PRIOR_RELEASE_L0.replace('不要把旧场景自动当作本轮结束时的当前位置。','柜、袋等仅作物品位置，不单独设为场景。不要把旧场景自动当作本轮结束时的当前位置。');
+const SCENE_DESCRIPTION="首次登记或本轮首次明确补全重要场景时，description 用一句话记有原文依据的环境、布局或地标；evidence 必须引用直接支持这些细节的原文。只有地名不编简介。沿用已确认地名，临时天气不另立地点。";
+const ARCHIVE_GUIDANCE={
+  items:"【物品 items】登记重要物品及取得、交付、消耗、遗失等实际变化；换主人、地点或叫法不另建。owner 用原文已确认的持有人姓名或称呼；owner、location、quantity 有据才填。明确不再持有才清除旧 owner；遗失或被盗记状态，不移除档案。本轮首次明确有辨识度的外观、用途或组成时，在 description 简述；status 不重复归属或位置。",
+  scenes:"【场景 scenes】登记重要地点、环境及地点关系的变化，不重复登记旧地点。"+SCENE_DESCRIPTION+"柜、袋仅作物品位置；人物短暂位移只入摘要。不要把旧地点当成本轮当前位置。",
+  characters:"【人物 characters】身份、关系、位置、在场及持续状态有据才写。首次明确职业、身份或长期背景，有本轮原文依据才用一句话填写 description；简介未变化或无依据则省略。临时动作只进摘要。明确在场或离场才填 presence（present/absent，未知省略）。knowledge 分清 knows、suspects、believes、hides 与 firsthand、secondhand、unknown。只记本人亲历或获悉；未在场、未听见不得猜知情，转述不算亲历。fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。认知变化才 upsert，明确纠正才 remove，沉默不删除。",
+  plans:"【计划 plans】登记重要承诺、任务、目标和伏笔（plan/suspense）。客观确认开始、推进、完成、取消或失效才改 status；用直接交代变化的原话作证据。自称或误信不算完成，未提及不等于结束，复述不重开旧计划。",
+};
+export const DEFAULT_SUMMARY_PROMPT=PREVIOUS_RELEASE_L0.split("\n").map(line=>
+  Object.values(ARCHIVE_GUIDANCE).find(rule=>rule.split("】")[0]===line.split("】")[0])||line
+).join("\n");
+const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,PREVIOUS_RELEASE_L0,PRIOR_RELEASE_L0,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
 export const DEFAULT_CHAPTER_PROMPT=[
   "你是 L1 剧情章节整理员。按编号核对全部输入的楼层摘要，尤其开头、关键转折和最后一段；状态变化或反转以后续确证为准，不能遗漏后半段。",
   "按「行动或决定→他人反应→确认结果→后续影响」写出连贯的章节因果，而不是逐条复述流水账。",
@@ -311,7 +321,7 @@ export function l0OutputProtocol(settings){
   for(const kind of enabled)shape[kind]=[];
   const fields={
     items:'items: op、name、evidence；owner、location、quantity、status、description 有据才填',
-    scenes:'scenes: op、name、evidence；location、description 记录重要地点变化',
+    scenes:'scenes: op、name、evidence；location、description 有据才填',
     characters:'characters: op、name、evidence；description、location、status、relationship、presence 有据才填；knowledge: fact、stance、evidence、provenance',
     plans:'plans: op、name、evidence；kind: plan/suspense；status、description、time、location 有据才填'
   };
@@ -357,8 +367,6 @@ export function composeL0Prompt(settings){
           '。一次性行为只进 summary；新实体用 add；已有实体仅在实际变化或本轮明确补全重要资料时 update。回忆或复述不新增、不重开已完成任务。';
       if(line.startsWith('【实体身份】'))
         return '【实体身份】启用类别的实体各有稳定身份；综合本轮证据、已有 entity_id、别名和上下文匹配。同名不必然同一实体，改名或转移不必然新建；确认匹配才沿用 ID，证据不足不猜 ID 或覆盖无关实体。同轮同一实体最多记最终一次变化。';
-      if(line.startsWith('【场景 scenes】')&&!enabled.includes('characters'))
-        return '【场景 scenes】只记录重要的新地点、环境变化及地点关系；人物短暂位移写在剧情摘要。';
       return line;
     }).join('\n');
     const legacySupplement=settings.prompts?.summary?.trim();
@@ -453,8 +461,9 @@ export function buildSummaryMessages(index,chat,memory,settings,sourceOverride=n
         if(x.aliases?.length)reference.aliases=x.aliases.slice(-3);
         // Bounded hints only. Identity still comes from the full name and ID.
         for(const key of ['owner','location','status'])if(x[key])reference[key]=String(x[key]).slice(0,120);
+        if(g.kind==='scenes'&&x.description)reference.description=String(x.description).slice(0,120);
         if(g.kind==='characters'&&x.knowledge?.length)
-          reference.knowledge=x.knowledge.slice(-3).map(k=>({fact:k.fact.slice(0,140),stance:k.stance}));
+          reference.knowledge=x.knowledge.slice(-3).map(k=>({fact:k.fact.slice(0,140),stance:k.stance,provenance:k.provenance}));
         let line=JSON.stringify(reference);
         const overhead=g.rows.length?1:g.header.length+3;
         if(line.length+overhead>remaining&&phase==='matched')

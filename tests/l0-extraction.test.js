@@ -187,3 +187,18 @@ test('long-floor merge repairs a single malformed JSON once',async()=>{
  assert.equal(repairs,1);
  assert.equal(result.summary,'合并完毕');
 });
+
+test('scene-only summaries keep grounded description and container rules; custom instructions stay intact',()=>{
+  const cfg=defaultSettings();
+  cfg.extraction={items:false,scenes:true,characters:false,plans:false};
+  const scene=composeL0Prompt(cfg);
+  assert.match(scene,/description 用一句话记有原文依据的环境、布局或地标/);
+  assert.match(scene,/只有地名不编简介/);
+  assert.match(scene,/柜、袋仅作物品位置/);
+  assert.doesNotMatch(scene,/【人物 characters】|characters.location/);
+  cfg.prompts.summaryFull='我的场景整理规则';
+  const manual=composeL0Prompt(cfg);
+  assert.ok(manual.startsWith('我的场景整理规则'));
+  assert.match(manual,/scenes: op、name、evidence/);
+  assert.doesNotMatch(manual,/只有地名不编简介/);
+});

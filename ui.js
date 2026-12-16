@@ -435,8 +435,16 @@ export function mountUI(api){
       head.append(svg('chevron'));
       if(options.timeline||options.collection||scope==='chapter')head.setAttribute('data-reading-focus',key);
       details.append(head);
-      if(value.description||(!value.omitEmptyDescription&&!value.facts?.length))
+      if(value.planSource){
+        const source=el('div','sm-plan-source');
+        source.append(el('span','sm-entity-fact-label','剧情原文 · #'+value.planSource.floor),
+          el('blockquote','sm-plan-quote',value.planSource.text));
+        details.append(source);
+      }
+      if(value.description||(!value.omitEmptyDescription&&!value.facts?.length)){
+        if(value.earlierDescription)details.append(el('span','sm-plan-earlier','早期记录'));
         details.append(el('p','sm-record-text',value.description||'暂无详情'));
+      }
       if(value.facts?.length){
         const facts=el('div','sm-entity-facts');
         for(const [label,content] of value.facts){
@@ -450,14 +458,18 @@ export function mountUI(api){
       if(value.knowledge?.length){
         const wrap=el('div','sm-knowledge-wrap');
         wrap.append(el('span','sm-knowledge-title','知情边界'));
-        const badges=el('div','sm-knowledge-list');
+        const list=el('ul','sm-knowledge-list');
         for(const k of value.knowledge){
-          const label={knows:'知道',suspects:'怀疑',believes:'相信（未证实）',hides:'隐瞒'}[k.stance]||'未确认';
-          const chip=el('span','sm-knowledge-badge',label+' · '+k.fact+
-            (k.provenance==='secondhand'?'（转述）':''));
-          chip.setAttribute('data-stance',k.stance||'unknown');badges.append(chip);
+          const label={knows:'知道',suspects:'怀疑',believes:'相信',hides:'隐瞒'}[k.stance]||'未分类';
+          const row=el('li','sm-knowledge-row');
+          const chip=el('span','sm-knowledge-badge',label);
+          chip.setAttribute('data-stance',k.stance||'unknown');
+          const content=el('span','sm-knowledge-content',k.fact);
+          if(k.provenance==='secondhand')content.append(el('small','sm-knowledge-origin','转述'));
+          if(k.stance==='believes')content.append(el('small','sm-knowledge-origin','未证实'));
+          row.append(chip,content);list.append(row);
         }
-        wrap.append(badges);details.append(wrap);
+        wrap.append(list);details.append(wrap);
       }
       if(value.meta)details.append(el('p','sm-record-state',value.meta));
       if(detailFactory){
@@ -954,13 +966,28 @@ export function mountUI(api){
     const rules=Object.entries(mem.entityAliases?.[kind]||{});
     const join=(...values)=>[...new Set(values.filter(Boolean))].join(' · ');
     const extract=x=>{
+      const knowledge=new Map();
+      if(kind==='characters')for(const k of x.knowledge||[]){
+        // Only collapse typographic duplicates. Paraphrases can carry distinct clues.
+        const fact=k.fact.normalize('NFKC').trim().replace(/[。.!！]+$/u,'').trim();
+        const key=JSON.stringify([k.stance,k.provenance,fact]);
+        if(!knowledge.has(key)||(knowledge.get(key).sourceIndex??-1)<=(k.sourceIndex??-1))knowledge.set(key,k);
+      }
+      const planVersion=kind==='plans'&&x.fieldVersions?.status?.at(-1);
+      const planSource=planVersion&&x.status&&planVersion.value===x.status&&
+        planVersion.evidenceStatus==='verified'&&planVersion.evidence?
+        {floor:planVersion.validFromFloor,text:planVersion.evidence}:null;
+      const descriptionFloor=x.fieldVersions?.description?.at(-1)?.validFromFloor;
+      const statusInDetails=kind!=='plans'&&x.status&&
+        ![x.description,x.owner,x.location,join(x.owner,x.location),x.relationship].includes(x.status);
       const label=x.lockConflicts?.length?'⚠ 锁定冲突':x.unverifiedFields?.length?'无据变更未采纳':
         x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 项':'';
       const knownScene=x===sceneMatch,showLocation=kind!=='scenes'||entityNameKey(x.location)!==entityNameKey(x.name);
       const stale=location.unprocessed>(x.sourceIndex??-1);
       return {
         title:x.name,status:kind==='plans'?'':x.status||'',description:x.description||'',
-        omitEmptyDescription:kind==='characters'||kind==='items',
+        omitEmptyDescription:true,planSource,
+        earlierDescription:Boolean(planSource&&Number.isInteger(descriptionFloor)&&descriptionFloor<planSource.floor),
         subtitle:x.correctionStale?'新剧情已更新部分人工纠错':x.manualCorrection?'人工确认过的记录':'',
         place:kind==='items'?join(x.owner,x.location):'',
         secondary:kind==='plans'?join(x.time,x.location):
@@ -970,12 +997,12 @@ export function mountUI(api){
           ...(kind==='plans'&&x.kind==='suspense'?[{label:'伏笔',tone:'suspense'}]:[]),
           ...(kind==='characters'&&x.presence==='present'?[{label:stale?'记录在场':'在场',tone:stale?'':'present'}]:
             kind==='characters'&&x.presence==='absent'?[{label:stale?'记录不在场':'不在场'}]:[]),
-          ...(kind==='characters'&&x.knowledge?.length?[{label:'知情 '+x.knowledge.length}]:[]),
+          ...(knowledge.size?[{label:'知情 '+knowledge.size}]:[]),
           ...(knownScene?[{label:location.confirmed?'当前所在':'最近已知地点',tone:location.confirmed?'present':''}]:[]),
           ...(label?[{label,tone:x.lockConflicts?.length||x.unverifiedFields?.length?'conflict':''}]:[])
         ],
-        knowledge:kind==='characters'?x.knowledge||[]:[],
-        facts:kind!=='plans'&&x.time?[['时间',x.time]]:[]
+        knowledge:[...knowledge.values()],
+        facts:[...(statusInDetails?[['状态',x.status]]:[]),...(kind!=='plans'&&x.time?[['时间',x.time]]:[])]
       };
     };
     const options={scope:'entity:'+kind,lazyDetails:true,collection:true,inventory:kind==='items'};
