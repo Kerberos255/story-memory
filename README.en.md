@@ -23,9 +23,9 @@ Automatic summaries and automatic hiding are on for new installs. Opening an exi
 - **Check the source for a place or plan.** A place without a description can show a quotation and its message number. Expand a plan to see the source text for its latest recorded change when available.
 - **See what the next reply can draw on.** Open **设置 → 记忆发送 → 预览发送内容** (Settings → Memory Sending → Send Preview). See which records would be sent in detail, listed by name, or left out. Expand **角色知情记录** (Character Knowledge Records) to see what a character is recorded as knowing, hearing, or suspecting, and where it came from. This view doesn't change what gets sent or hide information from the model.
 
-![Item list showing the brass key, paper map, and lantern with their owners or locations](docs/screenshots/items.png)
+![Item records showing the nautical chart, whistle, and ferry ticket with their owners or locations](docs/screenshots/items.png)
 
-![Character Knowledge Preview on a narrow screen, showing hearsay and suspicion with source messages](docs/screenshots/mobile-knowledge.png)
+![Character Knowledge Records on a narrow screen, showing what Lin Yao knows and suspects, with source messages](docs/screenshots/mobile-knowledge.png)
 
 *The screenshots show the Chinese interface; this guide includes the matching button labels.*
 
@@ -52,7 +52,7 @@ The model can look up records by name or alias and search summaries by short key
 
 The default is **1 lookup per reply, with up to 5 queries per lookup**, shared by records and summaries. Under **工具检索配置** (Tool Lookup Settings), choose 1–3 calls per reply and 1–10 queries per call. SillyTavern only makes a follow-up request to the main model when a lookup runs. Raising the limit can mean more than one follow-up; multiple queries in one lookup do not each trigger a separate request. An internal lookup failure asks the model to continue with what it has, without an automatic retry. If the main API rejects the entire generation request, SillyTavern still reports the error.
 
-![Memory Retrieval settings with separate switches for semantic search and tool lookup](docs/screenshots/retrieval.png)
+![Memory Retrieval settings for history search, semantic search, and tool lookup](docs/screenshots/retrieval.png)
 
 ## Summary settings
 
