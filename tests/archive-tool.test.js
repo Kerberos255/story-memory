@@ -343,3 +343,61 @@ test('batch folds summary text once and narrow floor search skips unrelated sour
   chat[2]={mes:'改走另一条路。',swipe_id:1};
   assert.match(lookupArchiveBatch(memory,chat,cfg,[{kind:'summary',keyword:'跨区章节',startFloor:1,endFloor:2}]).结果[0].结果,/没有.*匹配/);
 });
+
+test('an explicit item short name returns names only, never a verified item or an inferred alias',()=>{
+  const chat=[], at=()=>chat.length-1;let memory=freshMemory();
+  const add=(name,owner)=>{
+    const mes=name+'由'+owner+'持有。';chat.push({mes});
+    memory=commitLeaf(memory,at(),messageFingerprint(chat[at()]),normalizeDelta({summary:mes,items:[{op:'add',name,owner,evidence:mes}]},mes),userFingerprint(chat,at()));
+  };
+  add('琥珀匣的铜签','甲');add('紫檀盒的铜签','乙');add('侦探的铜锁','丙');add('古匣的签','丁');
+  const lookup=(name,kind='items',options=cfg)=>lookupArchive(memory,chat,options,{name,kind});
+  const hint=lookup('铜签');
+  assert.deepEqual(hint.候选,[{类别:'物品',名称:'琥珀匣的铜签'},{类别:'物品',名称:'紫檀盒的铜签'}]);
+  assert.match(hint.结果,/不得凭名称推断位置、归属或状态/);
+  assert.equal(typeof hint.结果,'string');
+  assert.equal(lookup('琥珀匣的铜签').结果.最近确认持有者.值,'甲');
+  for(const [q,k] of [['假铜签','items'],['签','items'],['铜签','all'],['铜签','characters']])
+    assert.equal(lookup(q,k).候选,undefined,q+'/'+k);
+  assert.equal(lookup('铜签','items',{injection:{inventory:false}}).候选,undefined);
+  assert.deepEqual(lookup('铜锁').候选,[{类别:'物品',名称:'侦探的铜锁'}]);
+  add('铜签','戊');
+  assert.equal(lookup('铜签').结果.最近确认持有者.值,'戊');
+});
+test('a past archive miss is not a live result; plain story remains in the next prompt',()=>{
+  const {chat,memory}=fixture(), settings=memorySettings({retrieval:{modelLookup:true}});let def;
+  const ctx={chat,chatMetadata:{[META_KEY]:memory},getCurrentChatId:()=>'archive-test',
+    isToolCallingSupported:()=>true,eventTypes:{TOOL_CALLS_PERFORMED:'x'},registerFunctionTool:d=>def=d};
+  const c=createArchiveTool(()=>ctx,()=>settings,()=>false);c.register(ctx);c.begin('normal');
+  assert.match(def.description,/this turn received the tool result/);
+  assert.match(def.description,/previous miss is not a current result/);
+  const result=JSON.parse(def.action({queries:[{name:'纸船',kind:'items'}]}));
+  assert.match(result.说明,/不等于事件不存在/);assert.match(result.说明,/不在正文转述插件查档过程/);
+  const inv=[{name:tool,result}],ordinary={mes:'他上次说查不到，仍旧走向仓库。'},old={is_system:true,extra:{tool_invocations:inv}};
+  c.performed(inv);c.clear();c.begin('normal');
+  const outgoing=[old,ordinary];
+  c.filterPrompt(outgoing,'normal');
+  assert.deepEqual(outgoing,[ordinary]);
+  assert.equal(def.shouldRegister(),true);
+  assert.equal(JSON.parse(def.action({queries:[{name:'铜钥匙',kind:'items'}]})).结果[0].结果.最近确认持有者.值,'阿乙');
+});
+
+test('short lookup reminder is confined to a live first normal request and cleared independently of story text',()=>{
+  const {c,ctx,chat,old,user,capture,run,receipt}=preambleFixture(),writes=[];
+  ctx.setExtensionPrompt=(...x)=>writes.push(x);
+  capture();
+  assert.match(writes.at(-1)[1],/本轮只有实际收到/);
+  assert.deepEqual(writes.at(-1).slice(2,6),[1,1,false,0]);
+  run();receipt();
+  assert.equal(writes.at(-1)[1],'');
+  const after= writes.length;
+  c.capturePreambleBoundary('normal');assert.equal(writes.length,after,'continuation does not add a new hint');
+  c.clear();chat.push({is_user:true,mes:'下一轮。'});capture();c.begin('swipe');
+  assert.equal(writes.at(-1)[1],'');
+  c.capturePreambleBoundary('swipe');assert.equal(writes.at(-1)[1],'');
+  c.clear();capture();assert.match(writes.at(-1)[1],/本轮只有实际收到/);
+  const checkpoint=writes.length;
+  ctx.chatMetadata={};c.capturePreambleBoundary('normal');
+  assert.equal(writes.length,checkpoint+1);assert.equal(writes.at(-1)[1],'');
+  assert.equal(chat[0],old);assert.equal(chat[1],user);
+});

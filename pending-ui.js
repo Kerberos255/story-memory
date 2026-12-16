@@ -20,6 +20,7 @@ const ERRORS={
   invalid_summary_shape:'摘要缺少必要字段或字段格式不正确',
   multiple_summary_json:'模型返回了多份摘要，未保存',
   empty_response:'模型没有返回内容',
+  summary_output_truncated:'摘要达到输出上限。请提高上限，或在支持的副 API 中关闭思考后重试',
   context_length_exceeded:'请求超出模型的上下文上限',
   request_too_large:'摘要请求过大',
   upstream_rejected:'摘要服务拒绝了请求',

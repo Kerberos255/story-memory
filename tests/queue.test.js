@@ -390,3 +390,42 @@ test('a known small host budget restores previously hidden originals, without re
    assert.equal(f.ctx.chat.some(x=>x.is_system),false);
  }finally{q.cancel(false);}
 });
+
+test('explicit custom summary truncation preserves the original and is not automatically retried',async()=>{
+ const f=fixture(),old=globalThis.fetch;let sent=0;
+ f.settings.summary.retry=2;f.settings.summary.delayFloors=0;
+ globalThis.fetch=async()=>{sent++;return {ok:true,json:async()=>({choices:[{finish_reason:'length',message:{content:'{"summary":"半个'}}]})};};
+ try{
+   const q=new SummaryQueue(()=>f.ctx,()=>f.settings,()=>{});
+   q.enqueueAutomatic(5);await idle(q);
+   const out=readMemory(f.ctx);
+   assert.equal(sent,1);assert.equal(out.leaves[1],undefined);
+   assert.equal(out.tasks[1].status,'failed');assert.equal(out.tasks[1].code,'summary_output_truncated');
+   assert.equal(out.tasks[1].nextRetryAt,null);
+   assert.equal(f.ctx.chat[0].is_system,false);assert.equal(f.ctx.chat[1].is_system,false);
+   q.enqueueAutomatic(5);await idle(q);assert.equal(sent,1);
+   q.cancel(false);
+ }finally{globalThis.fetch=old;}
+});
+test('once a chapter is explicitly truncated it waits for manual retry, not a timer',async()=>{
+ const f=fixture(),old=globalThis.fetch;let sent=0;let limit=true;
+ f.settings.summary.leafBatchThreshold=2;f.settings.summary.leafKeepRecent=0;
+ f.ctx.chat=[{mes:'前往旧仓。'},{mes:'找到账本。'}];
+ let m=freshMemory();
+ const {commitLeaf,normalizeDelta,userFingerprint}=await import('../core.js');
+ for(const [i,row] of f.ctx.chat.entries())m=commitLeaf(m,i,messageFingerprint(row),
+   normalizeDelta({summary:row.mes},row.mes),userFingerprint(f.ctx.chat,i));
+ writeMemory(f.ctx,m);
+ globalThis.fetch=async()=>{sent++;return {ok:true,json:async()=>({choices:[limit?
+   {finish_reason:'length',message:{content:''}}:{finish_reason:'stop',message:{content:'前往旧仓后找到账本。'}}]})};};
+ try{
+   const q=new SummaryQueue(()=>f.ctx,()=>f.settings,()=>{});
+   await q.maybeChapter(q.currentKey());
+   let saved=readMemory(f.ctx);assert.equal(saved.chapterError.code,'summary_output_truncated');
+   saved.chapterPauseUntil=Date.now()-1;writeMemory(f.ctx,saved);
+   await q.maybeChapter(q.currentKey());assert.equal(sent,1);
+   assert.deepEqual(Object.keys(readMemory(f.ctx).leaves),['0','1']);
+   limit=false;assert.equal(await q.retryChapters(),true);
+   assert.equal(sent,2);assert.equal(readMemory(f.ctx).chapters.length,1);
+ }finally{globalThis.fetch=old;}
+});
