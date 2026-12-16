@@ -202,3 +202,23 @@ test('scene-only summaries keep grounded description and container rules; custom
   assert.match(manual,/scenes: op、name、evidence/);
   assert.doesNotMatch(manual,/只有地名不编简介/);
 });
+
+test('character extraction separates ongoing status, event, schedule and knowledge provenance',()=>{
+  const settings=defaultSettings();
+  const current=composeL0Prompt(settings);
+  assert.match(current,/status 只填当前持续且有原文依据的状态，无则省略/);
+  assert.match(current,/交回门卡、约周五见面.*不填人物 status.*仍在发烧.*填/);
+  assert.match(current,/来源写入 provenance，仅解释如何得知不另记事实/);
+  assert.match(current,/认知变化才 upsert，明确纠正才 remove/);
+  // Exact previous isolated default text must be migrated, even if already persisted.
+  const previous=DEFAULT_SUMMARY_PROMPT
+    .replace("身份、关系、位置有据才写。","身份、关系、位置、在场及持续状态有据才写。")
+    .replace("status 只填当前持续且有原文依据的状态，无则省略。例：「交回门卡、约周五见面」不填人物 status；「仍在发烧」填「仍在发烧」。交接归物品、约定与日程归计划。","临时动作只进摘要。")
+    .replace("fact 只写事实，用明确称呼或省人称；来源写入 provenance，仅解释如何得知不另记事实。同人物、事实、立场、来源的复述省略。","fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。");
+  settings.prompts.summaryFull=previous;
+  assert.equal(effectiveSummaryPrompt(settings),DEFAULT_SUMMARY_PROMPT);
+  assert.equal(composeL0Prompt(settings),current);
+  assert.equal(settings.prompts.summaryFull,previous);
+  settings.prompts.summaryFull=previous+'\n只用第三人称。';
+  assert.equal(effectiveSummaryPrompt(settings),settings.prompts.summaryFull);
+});

@@ -2602,7 +2602,9 @@ test('archive views show full expanded status and actual plan source without rew
   const status='边缘轻微磨损，试读刻字时仍有一小段不清楚。';
   let memory=commitLeaf(freshMemory(),0,messageFingerprint(chat[0]),normalizeDelta({summary:'登记线索',
     items:[{op:'add',name:'青签',status,location:'铁柜',evidence:'青签收进铁柜，边缘轻微磨损。'}],
-    scenes:[{op:'add',name:'山门',evidence:'雨打在石阶上。'}],
+    scenes:[{op:'add',name:'山门',evidence:'雨打在石阶上。'},
+      {op:'add',name:'旧门房',evidence:'原文里没有这句话。'},
+      {op:'add',name:'石阶',description:'雨水积在石阶上。',evidence:'雨打在石阶上。'}],
     characters:[{op:'add',name:'叶禾',evidence:'叶禾怀疑有人换过账。',knowledge:[
       {fact:'有人换过账。',stance:'suspects',provenance:'unknown',evidence:'叶禾怀疑有人换过账。'},
       {fact:'有人换过账!',stance:'suspects',provenance:'unknown',evidence:'叶禾怀疑有人换过账。'},
@@ -2617,6 +2619,12 @@ test('archive views show full expanded status and actual plan source without rew
   const nav=name=>find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent===name)).fire('click');
   nav('物品');assert.equal(find(dialog,x=>x.className==='sm-entity-fact-value')?.textContent,status);
   nav('场景');assert.equal(find(dialog,x=>x.textContent==='暂无详情'),undefined);
+  const sceneCard=name=>find(dialog,x=>x.tag==='details'&&walk(x).some(y=>y.className==='sm-record-label'&&y.textContent===name));
+  assert.equal(find(sceneCard('山门'),x=>x.className==='sm-plan-quote').textContent,'雨打在石阶上。');
+  assert.ok(find(sceneCard('山门'),x=>x.textContent==='剧情原文 · #0'));
+  assert.equal(find(sceneCard('旧门房'),x=>x.className==='sm-plan-quote'),undefined);
+  assert.equal(find(sceneCard('石阶'),x=>x.className==='sm-plan-quote'),undefined);
+  assert.equal(find(sceneCard('石阶'),x=>x.className==='sm-record-text').textContent,'雨水积在石阶上。');
   nav('角色');assert.deepEqual(walk(dialog).filter(x=>x.className==='sm-knowledge-badge').map(x=>x.textContent),['怀疑','知道']);
   assert.equal(find(dialog,x=>x.className==='sm-knowledge-origin').textContent,'转述');
   nav('计划');assert.equal(find(dialog,x=>x.className==='sm-plan-quote').textContent,'今晚的碰面取消，没有另约。');

@@ -285,10 +285,14 @@ const ARCHIVE_GUIDANCE={
   characters:"【人物 characters】身份、关系、位置、在场及持续状态有据才写。首次明确职业、身份或长期背景，有本轮原文依据才用一句话填写 description；简介未变化或无依据则省略。临时动作只进摘要。明确在场或离场才填 presence（present/absent，未知省略）。knowledge 分清 knows、suspects、believes、hides 与 firsthand、secondhand、unknown。只记本人亲历或获悉；未在场、未听见不得猜知情，转述不算亲历。fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。认知变化才 upsert，明确纠正才 remove，沉默不删除。",
   plans:"【计划 plans】登记重要承诺、任务、目标和伏笔（plan/suspense）。客观确认开始、推进、完成、取消或失效才改 status；用直接交代变化的原话作证据。自称或误信不算完成，未提及不等于结束，复述不重开旧计划。",
 };
-export const DEFAULT_SUMMARY_PROMPT=PREVIOUS_RELEASE_L0.split("\n").map(line=>
+const ARCHIVE_POLISH_L0=PREVIOUS_RELEASE_L0.split("\n").map(line=>
   Object.values(ARCHIVE_GUIDANCE).find(rule=>rule.split("】")[0]===line.split("】")[0])||line
 ).join("\n");
-const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,PREVIOUS_RELEASE_L0,PRIOR_RELEASE_L0,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
+export const DEFAULT_SUMMARY_PROMPT=ARCHIVE_POLISH_L0
+  .replace("身份、关系、位置、在场及持续状态有据才写。","身份、关系、位置有据才写。")
+  .replace("临时动作只进摘要。","status 只填当前持续且有原文依据的状态，无则省略。例：「交回门卡、约周五见面」不填人物 status；「仍在发烧」填「仍在发烧」。交接归物品、约定与日程归计划。")
+  .replace("fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。","fact 只写事实，用明确称呼或省人称；来源写入 provenance，仅解释如何得知不另记事实。同人物、事实、立场、来源的复述省略。");
+const isBuiltInL0=prompt=>[DEFAULT_SUMMARY_PROMPT,ARCHIVE_POLISH_L0,PREVIOUS_RELEASE_L0,PRIOR_RELEASE_L0,CANDIDATE_L0,PREVIOUS_L0,LEGACY_L0].includes(prompt);
 export const DEFAULT_CHAPTER_PROMPT=[
   "你是 L1 剧情章节整理员。按编号核对全部输入的楼层摘要，尤其开头、关键转折和最后一段；状态变化或反转以后续确证为准，不能遗漏后半段。",
   "按「行动或决定→他人反应→确认结果→后续影响」写出连贯的章节因果，而不是逐条复述流水账。",

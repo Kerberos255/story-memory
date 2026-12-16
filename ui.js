@@ -1,6 +1,6 @@
 import {knowledgePreviewRoles,knowledgePreviewRows} from './knowledge-preview.js';
 import {chatScopeKey} from './chat-scope.js';
-import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,deriveState,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -435,10 +435,10 @@ export function mountUI(api){
       head.append(svg('chevron'));
       if(options.timeline||options.collection||scope==='chapter')head.setAttribute('data-reading-focus',key);
       details.append(head);
-      if(value.planSource){
+      if(value.sourceQuote){
         const source=el('div','sm-plan-source');
-        source.append(el('span','sm-entity-fact-label','剧情原文 · #'+value.planSource.floor),
-          el('blockquote','sm-plan-quote',value.planSource.text));
+        source.append(el('span','sm-entity-fact-label','剧情原文 · #'+value.sourceQuote.floor),
+          el('blockquote','sm-plan-quote',value.sourceQuote.text));
         details.append(source);
       }
       if(value.description||(!value.omitEmptyDescription&&!value.facts?.length)){
@@ -980,13 +980,21 @@ export function mountUI(api){
       const descriptionFloor=x.fieldVersions?.description?.at(-1)?.validFromFloor;
       const statusInDetails=kind!=='plans'&&x.status&&
         ![x.description,x.owner,x.location,join(x.owner,x.location),x.relationship].includes(x.status);
+      let sourceQuote=planSource;
+      if(kind==='scenes'&&!x.description&&!statusInDetails&&!x.time){
+        for(const {floor,evidence} of (x.history||[]).slice(-12).reverse()){
+          if(!evidence||!Number.isSafeInteger(floor))continue;
+          const source=[chat[floor],...floorUserMessages(chat,floor)].map(m=>m?.mes||'').join('\n');
+          if(source.includes(evidence)){sourceQuote={floor,text:evidence};break;}
+        }
+      }
       const label=x.lockConflicts?.length?'⚠ 锁定冲突':x.unverifiedFields?.length?'无据变更未采纳':
         x.lockedFields?.length?'已锁定 '+x.lockedFields.length+' 项':'';
       const knownScene=x===sceneMatch,showLocation=kind!=='scenes'||entityNameKey(x.location)!==entityNameKey(x.name);
       const stale=location.unprocessed>(x.sourceIndex??-1);
       return {
         title:x.name,status:kind==='plans'?'':x.status||'',description:x.description||'',
-        omitEmptyDescription:true,planSource,
+        omitEmptyDescription:true,sourceQuote,
         earlierDescription:Boolean(planSource&&Number.isInteger(descriptionFloor)&&descriptionFloor<planSource.floor),
         subtitle:x.correctionStale?'新剧情已更新部分人工纠错':x.manualCorrection?'人工确认过的记录':'',
         place:kind==='items'?join(x.owner,x.location):'',
