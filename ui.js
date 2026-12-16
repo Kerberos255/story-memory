@@ -1,6 +1,6 @@
 import {knowledgePreviewRoles,knowledgePreviewRows} from './knowledge-preview.js';
 import {chatScopeKey} from './chat-scope.js';
-import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,exactArchiveCollisions,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -153,6 +153,8 @@ export function mountUI(api){
   let timelineView='floor',timelineQuery='';
   const cursors={floor:{},chapter:{}};
   const collectionLimits=new Map(),collectionQueries=new Map();
+  let removedPage=null;
+  const expandedRemoved=new Set();
   let renderedNavPage=null,scheduledRefresh=null;
   const pendingView={expanded:'failed',all:false,limit:40};
   // Queue progress must not replace an in-progress form or destroy nested dialogs.
@@ -950,11 +952,69 @@ export function mountUI(api){
       const panel=el('div','sm-entity-drawer');panel.setAttribute('role','tabpanel');
       tabs.append(tab);panels.append(panel);controls.push({name,tab,panel,create,loaded:false});
     }
-    update();root.append(tabs,panels);return root;
+    update();root.append(tabs,panels);
+    if(api.setEntityRemoved)root.append(button('移出档案',()=>{
+      try{api.setEntityRemoved(kind,entry.entity_id,true);showNotice('已移出，可在「已移出」恢复。');}
+      catch(e){showNotice(e.message||'未能移出档案');}
+    },'sm-btn sm-btn-text sm-remove-entry'));
+    return root;
+  }
+  function renderRemovedCollection(kind,heading,state){
+    const rows=[...(state.removed?.[kind]||[])].reverse();
+    const back=button('返回'+heading,()=>{removedPage=null;render();body.scrollTop=0;
+      body.querySelector('.sm-open-removed')?.focus();},'sm-btn sm-btn-text');
+    body.classList.add('sm-show-removed');
+    title('已移出',heading+' · '+rows.length+' 条',back);
+    const list=el('section','sm-removed-list');body.append(list);
+    const current=[...(state[kind]||[]),...(state.archived?.[kind]||[])];
+    const key='removed:'+kind;
+    const paint=()=>{
+      list.replaceChildren();
+      const limit=collectionLimits.get(key)||30;
+      for(const entry of rows.slice(0,limit)){
+        const row=el('div','sm-removed-row');row.dataset.entryId=entry.entity_id;
+        const copy=el('div','sm-removed-copy');
+        copy.append(el('strong','',entry.name));
+        const collisions=exactArchiveCollisions(entry,current);
+        let compare;
+        if(collisions.length){
+          compare=el('details','sm-removed-compare');compare.open=expandedRemoved.has(entry.entity_id);
+          compare.append(el('summary','','有同名记录'));
+          const facts=el('ul','sm-removed-facts');
+          for(const [i,record] of [entry,...collisions].entries()){
+            const floor=Number(record.entity_id.split(':')[1]);
+            const note=[Number.isSafeInteger(floor)?'来源 #'+floor:'',record.owner,record.location].filter(Boolean).join(' · ');
+            const otherName=i>0&&entityNameKey(record.name)!==entityNameKey(entry.name)?record.name:'';
+            facts.append(el('li','',(i===0?'本条：':'同名：')+[otherName,note].filter(Boolean).join(' · ')));
+          }
+          compare.append(facts);compare.addEventListener('toggle',()=>{
+            if(compare.open)expandedRemoved.add(entry.entity_id);else expandedRemoved.delete(entry.entity_id);
+          });
+        }
+        const restore=button('恢复',()=>{
+          try{api.setEntityRemoved(kind,entry.entity_id,false);expandedRemoved.delete(entry.entity_id);
+            showNotice('已恢复「'+entry.name+'」');
+            (body.querySelector('.sm-restore-entry')||body.querySelector('.sm-page-heading button'))?.focus({preventScroll:true});}
+          catch(e){showNotice(e.message||'未能恢复档案');}
+        },'sm-btn sm-restore-entry');
+        restore.setAttribute('aria-label','恢复「'+entry.name+'」');
+        row.append(copy,restore);if(compare)row.append(compare);list.append(row);
+      }
+      if(rows.length>limit)list.append(button('加载更多（还有 '+(rows.length-limit)+' 条）',()=>{
+        collectionLimits.set(key,limit+30);paint();
+        list.querySelectorAll('.sm-restore-entry')[limit]?.focus();
+      },'sm-btn sm-btn-text'));
+      if(!rows.length)list.append(el('p','sm-help','暂无已移出的档案。'));
+    };
+    paint();
   }
   function renderCollection(kind,heading,caption){
     const ctx=api.context(),mem=api.memory(),chat=ctx?.chat||[],state=deriveState(mem,chat);
-    title(heading,caption);
+    if(removedPage===kind){renderRemovedCollection(kind,heading,state);return;}
+    const removedCount=state.removed?.[kind]?.length||0;
+    title(heading,caption,removedCount?button('已移出 · '+removedCount,()=>{
+      removedPage=kind;render();body.scrollTop=0;body.querySelector('.sm-page-heading button')?.focus();
+    },'sm-btn sm-btn-text sm-open-removed'):null);
     const location=storyLocationState(state,mem,chat);
     const sceneMatch=kind==='scenes'&&location.name&&
       (state.scenes||[]).find(x=>!x.manual&&entityNameKey(x.name)===entityNameKey(location.name));
@@ -1904,14 +1964,14 @@ export function mountUI(api){
     const selection=focusedSearch||focusedCollection?shadow.activeElement.selectionStart:null;
     const focusedRecord=page==='summaries'?shadow.activeElement?.getAttribute?.('data-reading-focus'):null;
     const preservedScroll=body.scrollTop;
-    body.replaceChildren();dirtyEditor=false;
+    body.classList.remove('sm-show-removed');body.replaceChildren();dirtyEditor=false;
     if(renderedNavPage!==page){
       nav.replaceChildren();renderedNavPage=page;
       for(const [name,label,icon] of NAV){
       const item=button('',()=>{
         if(page===name||!confirmLeaveSettings())return;
         settingsDraft=null;settingsReadDirty=()=>false;
-        page=name;notice='';render();body.scrollTop=0;
+        page=name;removedPage=null;notice='';render();body.scrollTop=0;
       },'sm-nav-item'+(page===name?' is-current':''));
         item.append(svg(icon),el('span','',label));item.setAttribute('aria-current',page===name?'page':'false');nav.append(item);
       }
@@ -1950,7 +2010,7 @@ export function mountUI(api){
     openDetails.clear();entityTabs.clear();showCompletedMetrics=false;
     if(timelineSearchTimer!==null){clearTimeout(timelineSearchTimer);timelineSearchTimer=null;}
     pendingView.expanded='failed';pendingView.all=false;pendingView.limit=40;
-    collectionLimits.clear();collectionQueries.clear();
+    collectionLimits.clear();collectionQueries.clear();removedPage=null;expandedRemoved.clear();
   },refresh(force=false){
     // Coalesce bursts of queue state changes into one paint; no form or modal
     // is replaced while its editor is active. Explicit user edits stay immediate.

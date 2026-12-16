@@ -815,3 +815,22 @@
   .sm-first-trial-copy{flex:auto}
   .sm-first-trial .sm-btn{align-self:flex-end;min-height:44px}
 }
+
+/* The recovery list is separate from both current and story-retired archives. */
+.sm-show-removed{scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+.sm-show-removed::-webkit-scrollbar{width:6px}
+.sm-show-removed::-webkit-scrollbar-thumb{background:var(--edge);border-radius:6px}
+.sm-removed-list{display:grid;gap:8px}
+.sm-removed-row{display:grid;grid-template-columns:minmax(0,1fr) 60px;align-items:start;column-gap:12px;
+  padding:0 12px;border-radius:8px;background:var(--surface)}
+.sm-removed-copy{min-width:0;padding:11px 0;overflow-wrap:anywhere}
+.sm-removed-copy strong{font:inherit;font-weight:600}
+.sm-removed-compare{grid-column:1/-1;margin:0 0 9px;font-size:var(--sm-type-meta);color:var(--fg-weak);overflow-wrap:anywhere}
+.sm-removed-compare summary{cursor:pointer}
+.sm-removed-facts{list-style:none;margin:5px 0 0;padding:4px 0 4px 10px;border-inline-start:1px solid var(--edge);display:grid;gap:3px}
+.sm-removed-row .sm-restore-entry{position:relative;min-width:60px;min-height:44px;
+  padding:0 9px;border:0;background:transparent;color:var(--fg-weak);font:inherit;text-align:right}
+.sm-removed-row .sm-restore-entry:hover{color:var(--fg)}
+.sm-removed-row .sm-restore-entry:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sm-removed-row .sm-restore-entry::before{content:"";position:absolute;inset:7px 0;border:1px solid var(--edge);border-radius:6px;pointer-events:none}
+@media(max-width:600px){.sm-removed-row .sm-restore-entry{text-align:center}}
