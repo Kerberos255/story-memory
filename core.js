@@ -52,7 +52,7 @@ export function memorySettings(raw){
   return merged;
 }
 export function freshMemory() {
-  return {version:1,leaves:{},chapters:[],skippedFloors:{},skippedPlans:[],entityAliases:{},entityCorrections:{},manual:{summaries:[],items:[],scenes:[],characters:[],plans:[]},tasks:{},revision:0};
+  return {version:1,leaves:{},chapters:[],skippedFloors:{},skippedPlans:[],entityAliases:{},entityCorrections:{},entityRemovals:{},manual:{summaries:[],items:[],scenes:[],characters:[],plans:[]},tasks:{},revision:0};
 }
 /** Read-only access to canonical data. Never mutate the returned object. */
 export function peekMemory(ctx) {
@@ -179,6 +179,15 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
     }
     if(changed)leaf.delta=delta;
   }
+  next.entityRemovals=Object.fromEntries(entityKinds.flatMap(kind=>{
+    const group=memory.entityRemovals?.[kind];
+    if(!group)return [];
+    return [[kind,Object.fromEntries(Object.entries(group).flatMap(([id,marker])=>{
+      const moved=moveEntityId(kind,id);
+      return moved&&removalApplies(marker,id,kind,memory,previousChat)&&
+        removalApplies(marker,moved,kind,next,chat)?[[moved,marker]]:[];
+    }))]];
+  }));
   // A manual field remains valid as of the same point in the story on deletion
   // of its evidence floor: use the last surviving preceding summary boundary.
   const sourceBoundaries=[];
@@ -491,6 +500,42 @@ function canonicalEntity(memory,kind,name){
     display=target;key=next;
   }
   return {key,name:display,targetId,merged:seen.size>0};
+}
+function entityOrigin(kind,id){
+  const match=typeof id==='string'&&id.match(entityIdPattern);
+  if(!match||match[1]!==kind)return null;
+  const index=Number(match[2]);
+  return Number.isSafeInteger(index)&&String(index)===match[2]?index:null;
+}
+function removalApplies(marker,id,kind,memory,chat){
+  const index=entityOrigin(kind,id);
+  return index!==null&&Boolean(marker?.fingerprint)&&leafValid(memory,chat,index)&&
+    marker.fingerprint===messageFingerprint(chat[index])&&marker.userFingerprint===userFingerprint(chat,index);
+}
+export function entityRemovalSignature(memory,chat){
+  if(!memory.entityRemovals)return '';
+  const valid=[];
+  for(const kind of entityKinds)for(const [id,marker] of Object.entries(memory.entityRemovals[kind]||{})){
+    if(removalApplies(marker,id,kind,memory,chat))valid.push(id);
+  }
+  return valid.sort().join('|');
+}
+/** Exclude one generated identity without changing any source or summary. */
+export function setEntityRemoved(memory,chat,kind,id,removed){
+  const index=entityOrigin(kind,id);
+  if(index===null||!leafValid(memory,chat,index))throw Error('档案来源已变化，请重新打开');
+  const state=deriveState(memory,chat);
+  const rows=removed?state[kind]:state.removed?.[kind]||[];
+  if(!rows.some(row=>!row.manual&&row.entity_id===id))throw Error('档案已变化，请重新打开');
+  const group={...memory.entityRemovals?.[kind]};
+  if(removed)group[id]={fingerprint:messageFingerprint(chat[index]),userFingerprint:userFingerprint(chat,index)};
+  else delete group[id];
+  return {...memory,entityRemovals:{...memory.entityRemovals,[kind]:group},revision:(Number(memory.revision)||0)+1};
+}
+export function exactArchiveCollisions(entry,rows){
+  const names=new Set([entry.name,...(entry.aliases||[])].map(entityNameKey).filter(Boolean));
+  return rows.filter(row=>!row.manual&&row.entity_id!==entry.entity_id&&
+    [row.name,...(row.aliases||[])].some(name=>names.has(entityNameKey(name))));
 }
 /** Explicit alias mapping scoped to one chat and one category; never edits leaves. */
 export function mergeEntities(memory,chat,kind,fromId,toId){
@@ -820,14 +865,26 @@ export function deriveState(memory,chat,validFloors=null) {
     }
   }
   const state=Object.fromEntries(Object.entries(sections).map(([k,v])=>[k,[...v.values()]]));
-  return {timeline,...state,archived,ambiguities};
+  const removed=Object.fromEntries(entityKinds.map(kind=>[kind,[]]));
+  for(const kind of entityKinds){
+    const group=memory.entityRemovals?.[kind];
+    if(!group||!Object.keys(group).length)continue;
+    const keep=row=>{
+      if(row.manual||!removalApplies(group[row.entity_id],row.entity_id,kind,memory,chat))return true;
+      removed[kind].push(row);
+      return false;
+    };
+    state[kind]=state[kind].filter(keep);
+    archived[kind]=archived[kind].filter(keep);
+  }
+  return {timeline,...state,archived,ambiguities,removed};
 }
 // Cache only derived injection state. Canonical chat metadata stays the source of truth.
 // Every reuse rechecks current swipe/user fingerprints, so source edits invalidate it.
 const injectionStateCache=new WeakMap();
 function injectionState(memory,chat){
   const keys=Object.keys(memory.leaves||{}),old=injectionStateCache.get(memory);
-  const manualKey=hashText(JSON.stringify(memory.manual||{})+'|'+JSON.stringify(memory.entityAliases||{}));
+  const manualKey=hashText(JSON.stringify(memory.manual||{})+'|'+JSON.stringify(memory.entityAliases||{})+'|'+entityRemovalSignature(memory,chat));
   if(old&&old.chat===chat&&old.revision===memory.revision&&old.keys.length===keys.length&&old.manualKey===manualKey){
     let same=true;
     for(let i=0;i<keys.length;i++){

@@ -1,6 +1,6 @@
 import {createArchiveTool} from './archive-tool.js';
 import {chatScopeKey} from './chat-scope.js';
-import {memorySettings,staleHiddenIndices,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,injectionTextWithinBudget} from './core.js';
+import {memorySettings,staleHiddenIndices,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,setEntityRemoved,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
 import {SummaryQueue} from './queue.js';
 import {listSummaryModels} from './api.js';
@@ -233,6 +233,12 @@ function removeEntityCorrection(kind,id){
   const ctx=getContext();if(!ctx?.getCurrentChatId?.())throw Error('聊天未就绪');
   writeMemory(ctx,clearEntityCorrection(peekMemory(ctx),kind,id));afterMemoryChanged();
 }
+function changeEntityRemoval(kind,id,removed){
+  const ctx=getContext();if(!ctx?.getCurrentChatId?.())throw Error('聊天未就绪');
+  const before=peekMemory(ctx),next=setEntityRemoved(before,ctx.chat,kind,id,removed);
+  queue.cancel(false);
+  writeMemory(ctx,next);afterMemoryChanged();
+}
 async function fetchSummaryModels(config,signal){
   return listSummaryModels(getContext(),config,signal);
 }
@@ -366,7 +372,7 @@ function init(){
     {verifyRestore:verifyRestoredChat,hostBudget:hostInputBudget});
   ui=mountUI({archiveLookupAvailability:archiveTool.status,context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
     addManual:add,editManual:edit,removeManual:remove,
-    correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,
+    correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,setEntityRemoved:changeEntityRemoval,
     lastInjection:()=>lastGenerationInjection,hostBudget:hostInputBudget,vectorStatus:()=>vectorIndexer.status(),
     editLeaf,deleteLeaf,resumeLeaf,editChapter,deleteChapter,mergeEntity,unmergeAlias,queue,indexNow,fetchSummaryModels,
     previewHistory:(ctx,memory,previewCfg)=>{

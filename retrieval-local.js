@@ -1,6 +1,6 @@
 import {chatScopeKey} from './chat-scope.js';
 // Local search index and source tracing. Kept in memory and rebuilt from chat metadata.
-import {META_KEY,leafValid,validChapters,floorUserMessages,deriveState} from './core.js';
+import {META_KEY,leafValid,validChapters,floorUserMessages,deriveState,entityRemovalSignature} from './core.js';
 
 const snapshots=new Map(),MAX_SCOPES=2;
 const STOP=new Set(['继续','然后','接着','好的','好吧','嗯','哦','啊','再说','开始','下一步','现在','怎么','什么','那个','这个','这里','那里','就是','还是','我们','你们','他们','她们','一个','一下','已经','可以','没有','是否','时候','如果','因为','所以','知道','觉得','一点']);
@@ -126,7 +126,7 @@ function reconcile(previous,memory,chat,chatSignature,floors){
   return index;
 }
 function indexed(ctx,source,chat,floors){
-  const key=chatScopeKey(ctx),signature=[...floors].sort((a,b)=>a-b).join(',');
+  const key=chatScopeKey(ctx),signature=[...floors].sort((a,b)=>a-b).join(',')+';'+entityRemovalSignature(source,chat);
   if(!key)return reconcile(null,source,chat,signature,floors);
   const updated=reconcile(snapshots.get(key),source,chat,signature,floors);
   snapshots.delete(key);snapshots.set(key,updated);
