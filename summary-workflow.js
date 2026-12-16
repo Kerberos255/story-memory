@@ -141,7 +141,7 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
       const messages=[{...system},{...prefix,content:prefix.content+part}];
       const raw=await requestChat(settings.api,messages,ctx,signal);
       let parsed;
-      try{parsed=parseL0Response(raw,settings);}
+      try{parsed=parseL0Response(raw,settings,{allowPartialArchives:true});}
       catch(err){
         // One targeted format-only retry. Never repair ambiguous multi-object output,
         // excessively large responses, upstream errors, or a cancelled request.
@@ -149,9 +149,9 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
           !['invalid_summary_json','invalid_summary_shape'].includes(err.code)||
           raw.length>16000||signal?.aborted)throw err;
         const repaired=await requestChat(settings.api,repairL0Messages(raw,settings),ctx,signal);
-        parsed=parseL0Response(repaired,settings);
+        parsed=parseL0Response(repaired,settings,{allowPartialArchives:true});
       }
-      results.push(normalizeDelta(parsed,source,settings.extraction));
+      results.push(normalizeDelta(parsed,chunks[i],settings.extraction,{strictArchives:true}));
       await checkpoint();
     }catch(err){
       // Only retry when the upstream clearly reports a context/payload-length issue.
@@ -173,7 +173,8 @@ export async function summarizeFloor(index,ctx,memory,settings,signal,options={}
   for(const result of results)for(const kind of Object.keys(delta))delta[kind].push(...result.delta[kind]);
   const lastNonempty=name=>results.map(result=>result[name]).filter(Boolean).at(-1)||'';
   return {summary,time:lastNonempty('time'),location:lastNonempty('location'),delta,
-    sourceParts:results.map(result=>result.summary)};
+    sourceParts:results.map(result=>result.summary),
+    ...(results.some(result=>result.archivesIncomplete)?{archivesIncomplete:true}:{})};
 }
 
 const CHAPTER_EXTRA_REQUESTS=24,CHAPTER_SPLIT_DEPTH=6;

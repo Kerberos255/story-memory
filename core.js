@@ -267,59 +267,86 @@ export function leadingStoryTime(summary){
   const matched=head.match(new RegExp('^('+date+'(?:\\s*'+clock+')?|'+clock+')(?=[，,。；;、\\s]|$)'));
   return matched?matched[1].replace(/\s+/g,' ').trim():'';
 }
-export function normalizeDelta(raw,sourceText='',enabledKinds=null) {
+const archiveFields={
+  items:['description','location','owner','status','quantity'],
+  scenes:['description','location'],
+  characters:['description','location','status','relationship','presence'],
+  plans:['description','location','status','time','kind']
+};
+// Match only self-contained denials of knowledge, never general negative observation.
+const bareKnowledgeDenial=/^(?:(?:这(?:两|几)项|这些|这件事|这事)[，, ]*)?(?:我[，, ]*)?(?:不知道|不知情|不清楚|(?:从来?)?(?:没|未)(?:听人提过|听说过))(?:[，, ]*(?:答不上来|说不清楚))?[。！!]?$/u;
+function isBareKnowledgeDenial(quote){
+  return bareKnowledgeDenial.test(quote.trim().replace(/^[“「『"'‘]+|[”」』"'’]+$/gu,''));
+}
+export function normalizeDelta(raw,sourceText='',enabledKinds=null,{strictArchives=false}={}) {
   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('摘要 JSON 必须是对象');
   const summary=typeof raw.summary==='string'?raw.summary.trim():'';
   if(!summary)throw Error('缺少 summary');
   if(summary.length>100000)throw Error('模型输出摘要异常冗长');
   const delta={items:[],scenes:[],characters:[],plans:[]};
+  let archivesIncomplete=false;
   // Some models return state changes under delta/entities even when the prompt requests top-level arrays.
   // Prefer the explicit top-level field and normalize both formats through the same validation.
   const candidates=[raw,raw.delta,raw.entities,raw.state].filter(x=>x&&typeof x==='object'&&!Array.isArray(x));
   for(const kind of Object.keys(delta)){
     if(enabledKinds?.[kind]===false)continue;
     const values=candidates.find(x=>x[kind]!==undefined)?.[kind];
-    if(values!==undefined&&!Array.isArray(values))throw Error(kind+' 必须为数组');
+    if(values!==undefined&&!Array.isArray(values)){
+      if(!strictArchives)throw Error(kind+' 必须为数组');
+      archivesIncomplete=true;continue;
+    }
+    if(strictArchives&&values?.length>35)archivesIncomplete=true;
     for(const item of (values||[]).slice(0,35)){
-      if(!item||typeof item!=='object'||Array.isArray(item))continue;
+      if(!item||typeof item!=='object'||Array.isArray(item)){if(strictArchives)archivesIncomplete=true;continue;}
       const op=['add','update','remove'].includes(item.op)?item.op:'update';
       const name=cleanString(item.name,120);
-      if(!name)continue;
+      if(!name||(strictArchives&&!['add','update','remove'].includes(item.op))){if(strictArchives)archivesIncomplete=true;continue;}
       const out={op,name};
       if(typeof item.entity_id==='string'&&entityIdPattern.test(item.entity_id))out.entity_id=item.entity_id;
       for(const key of ['description','location','owner','status','relationship','time','kind']) {
-        const value=cleanString(item[key],600);if(value)out[key]=value;
+        if(strictArchives&&!archiveFields[kind].includes(key))continue;
+        const value=cleanString(item[key],600);
+        if(value&&(key!=='kind'||!strictArchives||['plan','suspense'].includes(value)))out[key]=value;
       }
       // Evidence is a contiguous quote from this turn, never an invented explanation.
       const evidence=cleanString(item.evidence,160);
-      if(evidence&&sourceText&&!sourceText.includes(evidence))continue;
+      if((strictArchives&&!evidence)||(evidence&&sourceText&&!sourceText.includes(evidence))){if(strictArchives)archivesIncomplete=true;continue;}
       if(evidence)out.evidence=evidence;
       // Explicit field retirement must cite this turn; omission never means deletion.
       const removable=['description','location','owner','status','relationship','time','kind','presence'];
       if(evidence&&Array.isArray(item.clear_fields)){
-        const cleared=[...new Set(item.clear_fields.filter(field=>removable.includes(field)))];
+        const cleared=[...new Set(item.clear_fields.filter(field=>removable.includes(field)&&(!strictArchives||archiveFields[kind].includes(field))))];
         if(cleared.length)out.clear_fields=cleared;
       }
+      if(strictArchives&&kind==='characters'&&item.knowledge!==undefined&&(!Array.isArray(item.knowledge)||item.knowledge.length>12))archivesIncomplete=true;
       if(kind==='characters'&&Array.isArray(item.knowledge)){
         const entries=[];
         for(const note of item.knowledge.slice(0,12)){
-          if(!note||typeof note!=='object')continue;
+          if(!note||typeof note!=='object'||(strictArchives&&Array.isArray(note))){if(strictArchives)archivesIncomplete=true;continue;}
           const fact=cleanString(note.fact,220),stance=cleanString(note.stance,20);
           const quote=cleanString(note.evidence,160);
           const knowledgeOp=note.op==='remove'?'remove':'upsert';
-          if(!fact||!['knows','suspects','believes','hides'].includes(stance))continue;
-          if(!quote||(sourceText&&!sourceText.includes(quote)))continue;
-          const provenance=['firsthand','secondhand','unknown'].includes(note.provenance)?note.provenance:'unknown';
+          if(!fact||!['knows','suspects','believes','hides'].includes(stance)||!quote||
+            (sourceText&&!sourceText.includes(quote))){if(strictArchives)archivesIncomplete=true;continue;}
+          // A bare denial cannot prove the speaker already knew the secret. A supported lie
+          // needs the narrator's explicit confirmation (a longer affirmative quote), not a new label.
+          if(strictArchives&&isBareKnowledgeDenial(quote)){
+            if(stance==='hides'||knowledgeOp==='remove')archivesIncomplete=true;
+            continue;
+          }
+          let provenance=['firsthand','secondhand','unknown'].includes(note.provenance)?note.provenance:'unknown';
+          if(strictArchives&&provenance==='firsthand'&&['suspects','believes'].includes(stance))provenance='unknown';
           entries.push({fact,stance,provenance,op:knowledgeOp,...(quote?{evidence:quote}:{})});
         }
         if(entries.length)out.knowledge=entries;
       }
       if(kind==='characters'&&['present','absent','unknown'].includes(item.presence))out.presence=item.presence;
-      if(Number.isFinite(item.quantity)&&item.quantity>=0&&item.quantity<=1000000)out.quantity=item.quantity;
+      if((!strictArchives||kind==='items')&&Number.isFinite(item.quantity)&&item.quantity>=0&&item.quantity<=1000000)out.quantity=item.quantity;
       delta[kind].push(out);
     }
   }
-  return {summary,time:formatStoryTime(raw.time),location:cleanString(raw.location,180),delta};
+  return {summary,time:formatStoryTime(raw.time),location:cleanString(raw.location,180),delta,
+    ...(archivesIncomplete?{archivesIncomplete:true}:{})};
 }
 export function commitLeaf(memory,index,fingerprint,data,userFp='',complete=false) {
   if(!Number.isInteger(index)||index<0||!fingerprint)throw Error('楼层标识无效');
@@ -328,6 +355,7 @@ export function commitLeaf(memory,index,fingerprint,data,userFp='',complete=fals
     skippedFloors:{...(memory.skippedFloors||{})}};
   next.leaves[index]={id:'floor:'+index,sourceIndex:index,fingerprint,userFingerprint:userFp,summary:data.summary,
     time:data.time,location:data.location,delta:data.delta,sourceComplete:complete,
+    ...(data.archivesIncomplete?{archivesIncomplete:true}:{}),
     ...(Array.isArray(data.sourceParts)&&data.sourceParts.length>1?{sourceParts:data.sourceParts}:{}),updatedAt:Date.now()};
   delete next.tasks[index];
   if(next.skippedFloors)delete next.skippedFloors[index];
@@ -355,7 +383,7 @@ export function editGeneratedLeaf(memory,chat,index,changes){
   if(!summary)throw Error('摘要正文不能为空');
   const next=commitLeaf(memory,index,previous.fingerprint,{
     summary,time:formatStoryTime(changes.time),location:cleanString(changes.location,180),
-    delta:previous.delta
+    delta:previous.delta,archivesIncomplete:previous.archivesIncomplete
   },previous.userFingerprint);
   next.leaves[index].edited=true;
   return next;
@@ -1268,7 +1296,7 @@ export function hideReadyIndices(memory,chat,settings,coverage=null){
   const result=new Set();
   for(let index=0;index<cutoff;index++){
     const m=chat[index],fp=messageFingerprint(m);
-    if(!fp || !leafValid(memory,chat,index) || !memory.leaves[index].userFingerprint||
+    if(!fp || !leafValid(memory,chat,index) || !memory.leaves[index].userFingerprint||memory.leaves[index].archivesIncomplete||
       (coverage&&!coverage.has(index)))continue;
     const fullText=String(m.mes||'');
     const inputs=floorUserMessages(chat,index);
@@ -1297,10 +1325,10 @@ export function staleHiddenIndices(memory,chat,coverage=null){
       // Deleting its paired AI turn can otherwise strand a user message invisible.
       let j=i+1;
       while(chat[j]?.is_user)j++;
-      if(!chat[j]?.extra?.story_memory_hidden||!leafValid(memory,chat,j)||(coverage&&!coverage.has(j)))result.add(i);
+      if(!chat[j]?.extra?.story_memory_hidden||!leafValid(memory,chat,j)||memory.leaves[j].archivesIncomplete||(coverage&&!coverage.has(j)))result.add(i);
       continue;
     }
-    if(leafValid(memory,chat,i)&&(!coverage||coverage.has(i)))continue;
+    if(leafValid(memory,chat,i)&&!memory.leaves[i].archivesIncomplete&&(!coverage||coverage.has(i)))continue;
     result.add(i);
     for(let j=i-1;j>=0;j--){
       const u=chat[j];if(!u?.is_user)break;

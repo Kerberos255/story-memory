@@ -102,7 +102,7 @@ test('disabled extraction never saves entities even when custom prompt and model
  const ctx={chat,getCurrentChatId:()=> 'l0-blocking',
    generateRaw:async()=>JSON.stringify({summary:'安娜拿了钥匙并决定调查。',
      items:[{op:'add',name:'银钥匙'}],characters:[{op:'add',name:'安娜'}],
-     scenes:[{op:'add',name:'城堡'}],plans:[{op:'add',name:'调查'}]})};
+     scenes:[{op:'add',name:'城堡',evidence:'在城堡取走银钥匙'}],plans:[{op:'add',name:'调查',evidence:'决定明天调查'}]})};
  const result=await summarizeFloor(1,ctx,freshMemory(),settings);
  assert.equal(result.delta.items.length,0);
  assert.equal(result.delta.characters.length,0);
@@ -186,4 +186,39 @@ test('long-floor merge repairs a single malformed JSON once',async()=>{
  const result=await summarizeFloor(1,ctx,freshMemory(),settings);
  assert.equal(repairs,1);
  assert.equal(result.summary,'合并完毕');
+});
+
+test('scene-only summaries keep grounded description and container rules; custom instructions stay intact',()=>{
+  const cfg=defaultSettings();
+  cfg.extraction={items:false,scenes:true,characters:false,plans:false};
+  const scene=composeL0Prompt(cfg);
+  assert.match(scene,/description 用一句话记有原文依据的环境、布局或地标/);
+  assert.match(scene,/只有地名不编简介/);
+  assert.match(scene,/柜、袋仅作物品位置/);
+  assert.doesNotMatch(scene,/【人物 characters】|characters.location/);
+  cfg.prompts.summaryFull='我的场景整理规则';
+  const manual=composeL0Prompt(cfg);
+  assert.ok(manual.startsWith('我的场景整理规则'));
+  assert.match(manual,/scenes: op、name、evidence/);
+  assert.doesNotMatch(manual,/只有地名不编简介/);
+});
+
+test('character extraction separates ongoing status, event, schedule and knowledge provenance',()=>{
+  const settings=defaultSettings();
+  const current=composeL0Prompt(settings);
+  assert.match(current,/status 只填当前持续且有原文依据的状态，无则省略/);
+  assert.match(current,/交回门卡、约周五见面.*不填人物 status.*仍在发烧.*填/);
+  assert.match(current,/来源写入 provenance，仅解释如何得知不另记事实/);
+  assert.match(current,/认知变化才 upsert，明确纠正才 remove/);
+  // Exact previous isolated default text must be migrated, even if already persisted.
+  const previous=DEFAULT_SUMMARY_PROMPT
+    .replace("身份、关系、位置有据才写。","身份、关系、位置、在场及持续状态有据才写。")
+    .replace("status 只填当前持续且有原文依据的状态，无则省略。例：「交回门卡、约周五见面」不填人物 status；「仍在发烧」填「仍在发烧」。交接归物品、约定与日程归计划。","临时动作只进摘要。")
+    .replace("fact 只写事实，用明确称呼或省人称；来源写入 provenance，仅解释如何得知不另记事实。同人物、事实、立场、来源的复述省略。","fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。");
+  settings.prompts.summaryFull=previous;
+  assert.equal(effectiveSummaryPrompt(settings),DEFAULT_SUMMARY_PROMPT);
+  assert.equal(composeL0Prompt(settings),current);
+  assert.equal(settings.prompts.summaryFull,previous);
+  settings.prompts.summaryFull=previous+'\n只用第三人称。';
+  assert.equal(effectiveSummaryPrompt(settings),settings.prompts.summaryFull);
 });
