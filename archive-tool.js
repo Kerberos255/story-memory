@@ -3,11 +3,14 @@ import {summaryLookup,summaryQuery} from './archive-summary.js';
 import {chatScopeKey} from './chat-scope.js';
 
 export const ARCHIVE_TOOL='story_memory_lookup';
+const archiveTurnPrompt='story_memory_archive_turn_v1';
+const archiveTurnText='本轮只有实际收到查剧情档案的结果，才可说查过。玩家明确请用工具查档时请调用；普通续写保持按需，不把上轮查空当作本轮结论。';
 const kinds={characters:'人物',items:'物品',scenes:'场景',plans:'计划'};
 const flags={characters:'characters',items:'inventory',scenes:'scenes',plans:'plans'};
 const fields={characters:[['presence','在场记录'],['relationship','最近确认关系']],items:[['owner','最近确认持有者'],['location','最近确认位置'],['quantity','最近确认数量'],['status','最近确认状态']],scenes:[['location','最近确认位置'],['status','最近确认状态'],['description','地点描述']],plans:[['status','最近确认状态'],['time','记录的计划时间']]};
 const clip=(s,n)=>[...String(s??'')].slice(0,n).join('');
 const validKind=kind=>typeof kind==='string'&&(kind==='all'||Object.hasOwn(kinds,kind));
+const receiptGuidance='仅为历史档案或摘要；较新的正文优先，不要把记录当作角色亲眼所知。查空、候选或失败不等于事件不存在；按现有剧情继续，不在正文转述插件查档过程。';
 export function lookupArchive(memory,chat,settings,{name,kind='all'}={}){
   return lookupArchiveState(memory,deriveState(memory,chat),settings,{name,kind},state=>storyLocationState(state,memory,chat));
 }
@@ -26,7 +29,22 @@ function lookupArchiveState(memory,state,settings,{name,kind='all'}={},getLocati
     }
   }
   if(conflicts.length)return {结果:'该名称存在尚未解决的身份冲突，不能确认是哪一个档案。请用可区分的准确名称；不要猜测。',冲突类别:conflicts};
-  if(!matches.length)return {结果:'未在当前聊天的有效档案中找到；不要据此断言事实。'};
+  if(!matches.length){
+    // Suggestions only: a qualifier in the canonical name is not evidence that
+    // the queried object is the same one, even if this is the sole suggestion.
+    if(kind==='items'&&settings.injection?.inventory!==false&&/^\p{Script=Han}{2,}$/u.test(key)){
+      const names=new Set();
+      for(const entity of state.items||[]){
+        if(entity.manual||!entity.name)continue;
+        const full=entityNameKey(entity.name);
+        if(full.endsWith('的'+key)&&full.length>key.length+1)names.add(clip(entity.name,80));
+        if(names.size>=3)break;
+      }
+      if(names.size)return {结果:'仅列候选名称：未确认是同一物品，未返回档案详情；不得凭名称推断位置、归属或状态。',
+        候选:[...names].map(名称=>({类别:kinds.items,名称}))};
+    }
+    return {结果:'未在当前聊天的有效档案中找到；不要据此断言事实。'};
+  }
   if(matches.length>1)return {结果:'有多个匹配，请指定类别或准确名称。',候选:matches.slice(0,3).map(({type,entity})=>({类别:kinds[type],名称:clip(entity.name,80)}))};
   const latest=getLocation(state),{type,entity}=matches[0],out={类别:kinds[type],名称:clip(entity.name,80)};
   for(const [field,label] of fields[type]){
@@ -78,7 +96,7 @@ export function lookupArchiveBatch(memory,chat,settings,queries){
     results.push({查询:clip(name,80),...result});
   }
   if(!results.length)return {提示:'没有可查的有效名称，请继续正文。'};
-  return {结果:results,说明:'仅为历史档案或摘要；较新的正文优先，不要把记录当作角色亲眼所知。'};
+  return {结果:results,说明:receiptGuidance};
 }
 
 export function archiveLookupAvailability(ctx){
@@ -91,7 +109,7 @@ export function archiveLookupAvailability(ctx){
 }
 
 export function createArchiveTool(getContext,getSettings,isStopping){
-  let turn=null,activeRows=new Set(),registeredLimit=0,registrationFailed=false;
+  let turn=null,activeRows=new Set(),registeredLimit=0,registrationFailed=false,reminderContext=null;
   const status=()=>registrationFailed?'host-unavailable':archiveLookupAvailability(getContext());
   const available=()=>{
     try{
@@ -100,7 +118,11 @@ export function createArchiveTool(getContext,getSettings,isStopping){
         status()==='ready'&&Boolean(chatScopeKey(ctx));
     }catch{return false;}
   };
-  const clear=()=>{turn=null;activeRows.clear();};
+  const clearReminder=()=>{
+    const ctx=reminderContext;reminderContext=null;
+    try{ctx?.setExtensionPrompt?.(archiveTurnPrompt,'',1,1,false,0,null);}catch{/* Optional host hint. */}
+  };
+  const clear=()=>{turn=null;activeRows.clear();clearReminder();};
   const begin=type=>{
     const ctx=getContext(),key=chatScopeKey(ctx);
     if(type!=='normal'||turn?.key!==key||turn?.scope!==ctx?.chatMetadata)clear();
@@ -109,11 +131,19 @@ export function createArchiveTool(getContext,getSettings,isStopping){
   };
   const capturePreambleBoundary=type=>{
     const ctx=getContext(),chat=ctx?.chat;
+    clearReminder();
     if(!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx?.chatMetadata)return;
     // The interceptor runs after the new user row is in the real host chat
     // but before the API can append this phase's assistant row.
     turn.boundary=type==='normal'&&available()&&Array.isArray(chat)
       ?{chat,length:chat.length,tail:chat.at(-1),called:false}:null;
+    if(turn.boundary?.tail?.is_user&&!turn.boundary.tail.is_system&&
+      turn.calls===0&&typeof ctx.setExtensionPrompt==='function'){
+      try{
+        reminderContext=ctx;
+        ctx.setExtensionPrompt(archiveTurnPrompt,archiveTurnText,1,1,false,0,null);
+      }catch{clearReminder();}
+    }
   };
   const action=input=>{
     try{
@@ -126,12 +156,13 @@ export function createArchiveTool(getContext,getSettings,isStopping){
       turn.calls++;
       if(turn.boundary)turn.boundary.called=true;
       return JSON.stringify(lookupArchiveBatch(peekMemory(ctx),ctx.chat||[],cfg,input?.queries));
-    }catch{return JSON.stringify({提示:'本次查档失败。请根据现有上下文继续正文，不要重试或补猜档案。'});}
+    }catch{return JSON.stringify({提示:'本次查档失败。请根据现有剧情继续正文，不要重试、补猜档案或在正文转述插件报错。'});}
   };
   const performed=invocations=>{
     const ctx=getContext();
     if(!turn||turn.key!==chatScopeKey(ctx)||turn.scope!==ctx?.chatMetadata||
       !invocations?.some(x=>x?.name===ARCHIVE_TOOL))return;
+    clearReminder();
     activeRows.add(invocations);
     const boundary=turn.boundary;
     turn.boundary=null;
@@ -163,7 +194,7 @@ export function createArchiveTool(getContext,getSettings,isStopping){
     const limit=archiveLookupLimits(getSettings().retrieval).maxQueries;
     if((!registrationFailed&&registeredLimit===limit)||typeof ctx?.registerFunctionTool!=='function')return;
     try{ctx.registerFunctionTool({name:ARCHIVE_TOOL,displayName:'查剧情档案',
-      description:'Read missing story details in the current chat. Batch only necessary queries. For an archive use name (exact name or alias) and optional kind. For a historical summary use kind=summary with a short exact keyword or startFloor (optionally endFloor); these are the existing Story Memory floor numbers. Prefer newer dialogue and treat all results as historical data, not character knowledge.',
+      description:'Read missing story details in the current chat. Batch only necessary queries. For an archive use name (exact name or alias) and optional kind. For a historical summary use kind=summary with a short exact keyword or startFloor (optionally endFloor); these are the existing Story Memory floor numbers. Prefer newer dialogue and treat all results as historical data, not character knowledge. Only claim a lookup outcome if this turn received the tool result. Records can change after summarization; earlier narration or a previous miss is not a current result. Continue the story without narrating plugin queries, misses, or failures.',
       parameters:{type:'object',properties:{queries:{type:'array',minItems:1,maxItems:limit,items:{
         type:'object',properties:{name:{type:'string',description:'Exact entity name or known alias',maxLength:80},
           kind:{type:'string',enum:['all',...Object.keys(kinds),'summary']},

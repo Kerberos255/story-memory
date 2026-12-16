@@ -343,3 +343,18 @@ test('the stock ST proxy 200 reason phrase confirms 413, without guessing generi
     await assert.rejects(()=>requestChat(cfg,messages,ctx),e=>e.code==='upstream_rejected');
   }finally{globalThis.fetch=before;}
 });
+
+test('custom summary output length is detected only from the explicit upstream finish reason',async()=>{
+ const old=globalThis.fetch;
+ const cfg={...defaultSettings().api,mode:'custom',url:'https://provider.invalid/v1',model:'fixture',key:'synthetic'};
+ const ctx={getRequestHeaders:()=>({}),generateRaw:async()=>''};
+ try{
+   for(const content of ['', '{"summary":"半个']){
+     globalThis.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'length',message:{content}}]})});
+     await assert.rejects(requestChat(cfg,[],ctx),e=>e.code==='summary_output_truncated'&&e.status===422);
+   }
+   globalThis.fetch=async()=>({ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:''}}]})});
+   await assert.rejects(requestChat(cfg,[],ctx),e=>e.code==='empty_response');
+   await assert.rejects(requestChat({...cfg,mode:'main'},[],ctx),e=>e.code==='empty_response');
+ }finally{globalThis.fetch=old;}
+});

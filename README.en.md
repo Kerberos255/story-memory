@@ -47,7 +47,7 @@ If the brass key didn't come through automatic recall, the model can check its i
 1. Enable **Function Calling** in SillyTavern's **AI Response Configuration**. Your main chat model and API provider both need to support tools.
 2. In Story Memory, open **设置 → 记忆检索** (Settings → Memory Retrieval) and switch on **启用工具检索** (Tool Lookup). It's off by default and works only in one-on-one chats. If the switch is unavailable, check the requirements in step 1.
 
-The model can look up records by name or alias and search summaries by short keyword, message number, or a range of up to **200 messages**. Summary hits give a short excerpt and source, not the full chat text. Summaries invalidated by a swipe won't come back in results. A missing hit doesn't mean the event never happened.
+The model can look up records by name or alias and search summaries by short keyword, message number, or a range of up to **200 messages**. Summary hits give a short excerpt and source, not the full chat text. Summaries invalidated by a swipe won't come back in results. A missing hit doesn't mean the event never happened. A short item name may bring up possible record names. Use the full name to check details such as who had it or where it was. To see whether a lookup actually ran, check this reply's tool calls.
 
 The default is **1 lookup per reply, with up to 5 queries per lookup**, shared by records and summaries. Under **工具检索配置** (Tool Lookup Settings), choose 1–3 calls per reply and 1–10 queries per call. SillyTavern only makes a follow-up request to the main model when a lookup runs. Raising the limit can mean more than one follow-up; multiple queries in one lookup do not each trigger a separate request. An internal lookup failure asks the model to continue with what it has, without an automatic retry. If the main API rejects the entire generation request, SillyTavern still reports the error.
 
@@ -57,7 +57,7 @@ The default is **1 lookup per reply, with up to 5 queries per lookup**, shared b
 
 - **Control the pace.** In **摘要设置** (Summary Settings), choose how long to wait before summarizing and how many recent messages to keep visible. Automatic catch-up handles up to five messages per turn; manual catch-up has no such cap.
 - **Use a different model for summaries.** Under **摘要 API** (Summary API), choose **独立副 API** (Separate Summary API). Set its URL, key, and model without changing the main chat connection. The default timeout is 180 seconds and can be changed.
-- **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries.
+- **Retry a stuck summary.** The progress section on the Summaries page shows the reason and lets you retry that message. Temporary network errors get a limited number of retries. If the separate API reports that a summary was cut off, Story Memory keeps the original text and stops retrying automatically. Adjust the output limit before retrying manually.
 
 ## Where your data goes
 

@@ -345,7 +345,7 @@ export class SummaryQueue{
     const ctx=this.getContext(),cfg=this.getSettings();
     if(!ctx||!cfg.enabled||key!==this.currentKey())return;
     let memory=peekMemory(ctx);
-    if((memory.chapterPauseUntil||0)>Date.now())return;
+    if(memory.chapterError?.code==='summary_output_truncated'||(memory.chapterPauseUntil||0)>Date.now())return;
     for(let count=0;count<5;count++){
       if(!this.getSettings().enabled||key!==this.currentKey())return;
       const current=this.getContext();

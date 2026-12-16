@@ -211,6 +211,8 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
       if(capacity&&!json.quota_error)throw capacity;
       throw new ApiFault('副 API 返回错误',422,'upstream_rejected');
     }
+    if(json?.choices?.[0]?.finish_reason==='length')
+      throw new ApiFault('摘要达到输出上限。请提高上限，或在支持的副 API 中关闭思考',422,'summary_output_truncated');
     const content=pullText(json).trim();
     if(!content)throw new ApiFault('副 API 返回空内容',502,'empty_response');
     return content;

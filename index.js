@@ -436,6 +436,7 @@ function init(){
     if(++tries>60)clearInterval(timer);
   },1000);
   window.addEventListener('pagehide',()=>{
+    archiveTool.clear();
     queue.cancel();vectorIndexer.cancel();observer?.disconnect();clearInterval(timer);
     ++injectionRevision;
     getContext()?.setExtensionPrompt?.('story_memory_injection_v1','',1,10000,false,0,null);
