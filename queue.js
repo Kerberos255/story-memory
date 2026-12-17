@@ -102,7 +102,7 @@ export class SummaryQueue{
       if(!ctx||!same())return 0;
       const indices=restoreAll?(ctx.chat||[]).flatMap((msg,i)=>
         msg?.is_system&&msg.extra?.story_memory_hidden?[i]:[]):
-        staleHiddenIndices(peekMemory(ctx),ctx.chat||[],coverage);
+        staleHiddenIndices(peekMemory(ctx),ctx.chat||[],coverage,this.getSettings());
       if(!indices.length)return 0;
       if(typeof ctx.saveChat!=='function'){
         if(restoreAll&&this.verifyRestore)throw Error('当前酒馆无法确认保存，请保留插件后重试恢复');

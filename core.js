@@ -97,15 +97,26 @@ export function markArchivePreamble(message){
 export function messageFingerprint(message){
   return isArchivePreamble(message)?'':rawMessageFingerprint(message);
 }
-export function floorUserMessages(chat,index){
-  const users=[];
+// Only a verified archive preamble or a host receipt containing the archive
+// invocation connects the turn across an auxiliary row. Never hide the row itself.
+function isArchiveTurnAuxiliary(message){
+  if(isArchivePreamble(message))return true;
+  const invocations=message?.extra?.tool_invocations;
+  return Boolean(message?.is_system&&!message.is_user&&Array.isArray(invocations)&&
+    invocations.some(row=>row?.name==='story_memory_lookup'));
+}
+function floorUserIndices(chat,index){
+  const indices=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
-    if(isArchivePreamble(m)||(m?.is_system&&m.extra?.tool_invocations?.some?.(x=>x?.name==='story_memory_lookup')))continue;
-    if(!m?.is_user || (m.is_system&&!m.extra?.story_memory_hidden))break;
-    users.unshift(m);
+    if(isArchiveTurnAuxiliary(m))continue;
+    if(!m?.is_user||(m.is_system&&!m.extra?.story_memory_hidden))break;
+    indices.push(j);
   }
-  return users;
+  return indices.reverse();
+}
+export function floorUserMessages(chat,index){
+  return floorUserIndices(chat,index).map(i=>chat[i]);
 }
 export function userFingerprint(chat,index){
   return hashText(floorUserMessages(chat,index).map(m=>String(m.mes||'')).join('\u001f'));
@@ -202,15 +213,42 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
     [kind,Object.fromEntries(Object.entries(group||{}).flatMap(([id,correction])=>{
       const moved=moveEntityId(kind,id);
       if(!moved||!correction)return [];
-      const sources=Object.fromEntries(Object.entries(correction.sources||{}).map(([field,old])=>
-        [field,Number.isInteger(old)?(sourceBoundaries[old]??-1):old]));
-      return [[moved,{...correction,sources}]];
+      const sourceBindings={...correction.sourceBindings};
+      const sources=Object.fromEntries(Object.entries(correction.sources||{}).map(([field,old])=>{
+        const binding=sourceBindings[field];
+        if(binding){
+          const floor=movedFloors.get(old);
+          if(binding.deleted||floor===undefined){
+            sourceBindings[field]={...binding,deleted:true};
+            return [field,-1];
+          }
+          return [field,floor];
+        }
+        // Unbound records keep the historical compatibility behavior.
+        return [field,Number.isInteger(old)?(sourceBoundaries[old]??-1):old];
+      }));
+      return [[moved,{...correction,sources,...(correction.sourceBindings?{sourceBindings}:{})}]];
     }))]));
+  const legacyOrigins=new Map();
   next.entityAliases=Object.fromEntries(Object.entries(memory.entityAliases||{}).map(([kind,group])=>
     [kind,Object.fromEntries(Object.entries(group||{}).flatMap(([name,rule])=>{
       if(!rule?.targetId)return [[name,rule]];
       const targetId=moveEntityId(kind,rule.targetId);
-      return targetId?[[name,{...rule,targetId}]]:[];
+      if(!targetId)return [];
+      const sourceName=entityNameKey(rule.sourceName||name);
+      if(!rule.sourceId&&!rule.sourceBinding){
+        if(!legacyOrigins.has(kind))legacyOrigins.set(kind,legacyAliasOrigins(memory,kind));
+        const origins=legacyOrigins.get(kind);
+        if(!origins.get(sourceName)?.hasRows)return [[name,{...rule,targetId}]];
+        const oldSource=legacyAliasSource(origins,kind,sourceName);
+        const sourceId=oldSource&&moveEntityId(kind,oldSource);
+        const floor=entityOrigin(kind,oldSource);
+        return [[name,{...rule,targetId,...(sourceId?{sourceId,
+          sourceBinding:entityBinding(memory.leaves[floor],previousChat,floor)}:{sourceBinding:{deleted:true}})}]];
+      }
+      const sourceId=rule.sourceId?moveEntityId(kind,rule.sourceId):null;
+      return !rule.sourceId||sourceId?
+        [[name===rule.sourceId?sourceId:name,{...rule,targetId,...(sourceId?{sourceId}:{})}]]:[];
     }))]));
   for(const [key,skip] of Object.entries(memory.skippedFloors||{})){
     const old=Number(key),index=at.get(previousChat[old]);
@@ -220,19 +258,28 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
     next.skippedFloors[index]={...skip};
   }
   const kept=new Set();
+  const movedChild=id=>{
+    if(!id.startsWith('floor:'))return kept.has(id)?id:null;
+    const old=Number(id.slice(6)),moved=movedFloors.get(old);
+    return id==='floor:'+old&&moved!==undefined?'floor:'+moved:null;
+  };
   for(const chapter of memory.chapters||[]){
     if(!Array.isArray(chapter.children)||!chapter.children.length)continue;
-    const children=chapter.children.map(id=>{
-      if(!id.startsWith('floor:'))return id;
-      const old=Number(id.slice(6));
-      if(id!=='floor:'+old)return null;
-      const index=movedFloors.get(old);
-      return index===undefined?null:'floor:'+index;
-    });
+    const children=chapter.children.map(movedChild);
     if(children.some(id=>!id))continue;
-    if(chapter.children.some((old,i)=>!old.startsWith('floor:')&&!kept.has(children[i])))continue;
     next.chapters.push({...chapter,children});kept.add(chapter.id);
   }
+  // Skips are stored as level plus immediate child IDs. Preserve them only
+  // when every source survived this splice; don't reassign a reused floor ID.
+  const survivingSkips=new Set();
+  for(const signature of memory.skippedPlans||[]){
+    if(typeof signature!=='string')continue;
+    const [level,...ids]=signature.split('|');
+    if(!/^[1-9]\d*$/.test(level)||!ids.length)continue;
+    const children=ids.map(movedChild);
+    if(children.every(Boolean))survivingSkips.add(planSignature(level,children));
+  }
+  next.skippedPlans=[...survivingSkips];
   return next;
 }
 
@@ -366,6 +413,7 @@ export function commitLeaf(memory,index,fingerprint,data,userFp='',complete=fals
     time:data.time,location:data.location,delta:data.delta,sourceComplete:complete,
     ...(data.archivesIncomplete?{archivesIncomplete:true}:{}),
     ...(Array.isArray(data.sourceParts)&&data.sourceParts.length>1?{sourceParts:data.sourceParts}:{}),updatedAt:Date.now()};
+  preserveLegacyEntityBindings(memory,next,index);
   delete next.tasks[index];
   if(next.skippedFloors)delete next.skippedFloors[index];
   // Any changed leaf invalidates its ancestor compression chain, not other chapters.
@@ -392,8 +440,8 @@ export function editGeneratedLeaf(memory,chat,index,changes){
   if(!summary)throw Error('摘要正文不能为空');
   const next=commitLeaf(memory,index,previous.fingerprint,{
     summary,time:formatStoryTime(changes.time),location:cleanString(changes.location,180),
-    delta:previous.delta,archivesIncomplete:previous.archivesIncomplete
-  },previous.userFingerprint);
+    delta:previous.delta,archivesIncomplete:previous.archivesIncomplete,sourceParts:previous.sourceParts
+  },previous.userFingerprint,previous.sourceComplete===true);
   next.leaves[index].edited=true;
   return next;
 }
@@ -403,6 +451,7 @@ export function deleteGeneratedLeaf(memory,chat,index){
     skippedFloors:{...(memory.skippedFloors||{})}};
   const previous=next.leaves[index];
   delete next.leaves[index];
+  preserveLegacyEntityBindings(memory,next,index);
   pruneDependentChapters(next,'floor:'+index);
   next.skippedFloors??={};
   next.skippedFloors[index]={fingerprint:previous.fingerprint,userFingerprint:previous.userFingerprint||userFingerprint(chat,index)};
@@ -487,25 +536,153 @@ export function validChapters(memory,chat,validFloors=null){
 const entityKinds=['items','scenes','characters','plans'];
 const entityIdPattern=/^(items|scenes|characters|plans):(\d+):([a-f0-9]{8})$/;
 export const entityNameKey=name=>String(name||'').normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g,'');
-function canonicalEntity(memory,kind,name){
-  const rules=memory.entityAliases?.[kind]||{};
-  let display=String(name||'').trim(),key=entityNameKey(display),steps=0,targetId=null;
+// An edge only redirects a known source identity, never a name.
+function resolveEntityMerge(edges,id){
+  let edge=edges.get(id);
+  if(!edge)return null;
   const seen=new Set();
-  while(Object.hasOwn(rules,key)&&steps++<20&&!seen.has(key)){
-    seen.add(key);
-    const rule=rules[key],target=String(rule?.to||'').trim();
-    const next=entityNameKey(target);
-    if(!next||seen.has(next))break;
-    if(typeof rule.targetId==='string')targetId=rule.targetId;
-    display=target;key=next;
+  while(edge){
+    if(seen.has(id))return null;
+    seen.add(id);id=edge.targetId;
+    const next=edges.get(id);
+    if(!next)return edge;
+    edge=next;
   }
-  return {key,name:display,targetId,merged:seen.size>0};
+  return null;
 }
 function entityOrigin(kind,id){
   const match=typeof id==='string'&&id.match(entityIdPattern);
   if(!match||match[1]!==kind)return null;
   const index=Number(match[2]);
   return Number.isSafeInteger(index)&&String(index)===match[2]?index:null;
+}
+// IDs intentionally remain stable for existing installations. A separate
+// origin binding prevents an index/name reused by a different swipe from
+// inheriting manual work; a verified surviving line tolerates small edits.
+const generationKey=value=>value instanceof Date&&Number.isFinite(value.valueOf())?value.toISOString():String(value??'');
+function entityBinding(leaf,chat,index,evidence=''){
+  if(!leaf?.fingerprint)return null;
+  const msg=chat[index];
+  const verified=Boolean(evidence)&&String(msg?.mes||'').includes(evidence);
+  const started=generationKey(msg?.gen_started),sent=generationKey(msg?.send_date);
+  const generation=started?['gen_started',started]:sent?['send_date',sent]:null;
+  return {fingerprint:leaf.fingerprint,userFingerprint:chat[index]?userFingerprint(chat,index):leaf.userFingerprint||'',
+    ...(verified?{evidence,swipe:String(msg?.swipe_id??0),...(generation?{generation}:{})}:{})};
+}
+function bindingMatches(binding,leaf,chat,index){
+  if(!binding)return true;
+  if(binding.deleted||!leaf||(binding.userFingerprint&&binding.userFingerprint!==userFingerprint(chat,index)))return false;
+  if(binding.fingerprint===leaf.fingerprint)return true;
+  // Only assistant evidence can independently anchor an edited response.
+  // The same paired prompt on a new response does not establish identity.
+  const msg=chat?.[index],generation=binding.generation;
+  return Boolean(binding.evidence)&&binding.swipe===String(msg?.swipe_id??0)&&
+    (!generation||generation[1]===generationKey(msg?.[generation[0]]))&&
+    String(msg?.mes||'').includes(binding.evidence);
+}
+function hasEntityOrigin(memory,kind,id,name,isValid){
+  const index=entityOrigin(kind,id);
+  if(index===null||!isValid(index)||id!==kind+':'+index+':'+hashText(kind+'|'+name))return false;
+  return memory.leaves[index]?.delta?.[kind]?.some(row=>row.op!=='remove'&&entityNameKey(row.name)===name);
+}
+// For older name-keyed rules without a source ID, accept only a single
+// surviving original extraction. Never guess which namesake was selected.
+function legacyAliasOrigins(memory,kind){
+  const records=memory.entityAliases?.[kind]||{};
+  const origins=new Map();
+  for(const [key,rule] of Object.entries(records)){
+    if(rule?.targetId&&!rule.sourceId&&!rule.sourceBinding?.deleted){
+      const name=entityNameKey(rule.sourceName||key);
+      if(name)origins.set(name,{hasRows:false,sourceFloor:null,ambiguous:false});
+    }
+  }
+  if(!origins.size)return origins;
+  for(const [floor,leaf] of Object.entries(memory.leaves||{})){
+    for(const row of leaf?.delta?.[kind]||[]){
+      const origin=origins.get(entityNameKey(row.name));
+      if(!origin||origin.ambiguous)continue;
+      origin.hasRows=true;
+      if(origin.sourceFloor!==null&&origin.sourceFloor!==floor&&row.op!=='update')origin.ambiguous=true;
+      if(origin.sourceFloor===null&&row.op!=='remove')origin.sourceFloor=floor;
+    }
+  }
+  return origins;
+}
+function legacyAliasSource(origins,kind,name){
+  const record=origins.get(name);
+  return record?.sourceFloor!=null&&!record.ambiguous?
+    kind+':'+Number(record.sourceFloor)+':'+hashText(kind+'|'+name):null;
+}
+function applicableEntityAliases(memory,chat,isValid){
+  return Object.fromEntries(entityKinds.map(kind=>{
+    const records=Object.entries(memory.entityAliases?.[kind]||{}),edges=new Map(),readOnly=[];
+    let legacyOrigins;
+    for(const [key,rule] of records){
+      if(rule?.sourceBinding?.deleted)continue;
+      const target=entityOrigin(kind,rule?.targetId);
+      if(target===null||!hasEntityOrigin(memory,kind,rule.targetId,entityNameKey(rule.to),isValid)||
+        !bindingMatches(rule.targetBinding,memory.leaves[target],chat,target))continue;
+      const sourceName=entityNameKey(rule.sourceName||key);
+      const origins=rule.sourceId?null:(legacyOrigins??=legacyAliasOrigins(memory,kind));
+      const sourceId=rule.sourceId||legacyAliasSource(origins,kind,sourceName);
+      const source=entityOrigin(kind,sourceId);
+      if(source===null&&!rule.sourceId&&!rule.sourceBinding&&
+        !origins?.get(sourceName)?.hasRows){
+        // A legacy synonym with no source record is searchable, but never
+        // routes writes or identifies a newly extracted object by itself.
+        readOnly.push({...rule,key});continue;
+      }
+      if(source===null||!hasEntityOrigin(memory,kind,sourceId,sourceName,isValid)||
+        !bindingMatches(rule.sourceBinding,memory.leaves[source],chat,source))continue;
+      edges.set(sourceId,{...rule,key,sourceId});
+    }
+    // Imported rules can be malformed. Disable cycles and paths into them.
+    const invalid=[...edges.keys()].filter(id=>!resolveEntityMerge(edges,id));
+    invalid.forEach(id=>edges.delete(id));
+    return [kind,{edges,readOnly}];
+  }));
+}
+// Existing saved records did not have bindings. Capture the known pre-edit
+// leaf before replacing it, never infer the old branch from the replacement.
+function preserveLegacyEntityBindings(memory,next,index){
+  const leaf=memory.leaves?.[index],replacement=next.leaves[index];
+  if(!leaf||(replacement&&leaf.fingerprint===replacement.fingerprint&&
+    !(leaf.userFingerprint&&leaf.userFingerprint!==replacement.userFingerprint)))return;
+  const binding=entityBinding(leaf,[],index);
+  for(const kind of entityKinds){
+    for(const [id,entry] of Object.entries(memory.entityCorrections?.[kind]||{})){
+      let changed=false,origin=entry.binding;
+      if(!origin&&entityOrigin(kind,id)===index){origin=binding;changed=true;}
+      const sourceBindings={...entry.sourceBindings};
+      for(const [field,floor] of Object.entries(entry.sources||{})){
+        if(floor===index&&!sourceBindings[field]){sourceBindings[field]=binding;changed=true;}
+      }
+      if(!changed)continue;
+      next.entityCorrections={...next.entityCorrections,[kind]:{...next.entityCorrections?.[kind],
+        [id]:{...entry,binding:origin,sourceBindings}}};
+    }
+    let legacyOrigins;
+    for(const [name,rule] of Object.entries(memory.entityAliases?.[kind]||{})){
+      if(!rule)continue;
+      let {sourceId,sourceBinding,targetBinding}=rule;
+      if(!targetBinding&&entityOrigin(kind,rule.targetId)===index)targetBinding=binding;
+      if(!sourceBinding){
+        if(sourceId&&entityOrigin(kind,sourceId)===index)sourceBinding=binding;
+        else if(!sourceId){
+          const sourceName=entityNameKey(rule.sourceName||name);
+          if((leaf.delta?.[kind]||[]).some(row=>entityNameKey(row.name)===sourceName)){
+            const legacyId=legacyAliasSource(legacyOrigins??=legacyAliasOrigins(memory,kind),kind,sourceName);
+            if(entityOrigin(kind,legacyId)===index){sourceId=legacyId;sourceBinding=binding;}
+            // Ambiguous before the edit must not become unique because of it.
+            else if(!legacyId)sourceBinding={deleted:true};
+          }
+        }
+      }
+      if(sourceId===rule.sourceId&&sourceBinding===rule.sourceBinding&&targetBinding===rule.targetBinding)continue;
+      next.entityAliases={...next.entityAliases,[kind]:{...next.entityAliases?.[kind],
+        [name]:{...rule,sourceId,sourceBinding,targetBinding}}};
+    }
+  }
 }
 function removalApplies(marker,id,kind,memory,chat){
   const index=entityOrigin(kind,id);
@@ -532,11 +709,26 @@ export function setEntityRemoved(memory,chat,kind,id,removed){
   else delete group[id];
   return {...memory,entityRemovals:{...memory.entityRemovals,[kind]:group},revision:(Number(memory.revision)||0)+1};
 }
-export function exactArchiveCollisions(entry,rows){
-  const names=new Set([entry.name,...(entry.aliases||[])].map(entityNameKey).filter(Boolean));
-  return rows.filter(row=>!row.manual&&row.entity_id!==entry.entity_id&&
-    [row.name,...(row.aliases||[])].some(name=>names.has(entityNameKey(name))));
+const archiveCollisionNames=entry=>new Set([entry.name,...(entry.aliases||[])].map(entityNameKey).filter(Boolean));
+export function archiveCollisionLookup(rows){
+  const names=new Map();
+  rows.forEach((row,index)=>{
+    if(row.manual)return;
+    for(const name of archiveCollisionNames(row)){
+      let matches=names.get(name);
+      if(!matches)names.set(name,matches=[]);
+      matches.push(index);
+    }
+  });
+  return entry=>{
+    const matches=new Set();
+    for(const name of archiveCollisionNames(entry))
+      for(const index of names.get(name)||[])
+        if(rows[index].entity_id!==entry.entity_id)matches.add(index);
+    return [...matches].sort((a,b)=>a-b).map(index=>rows[index]);
+  };
 }
+export const exactArchiveCollisions=(entry,rows)=>archiveCollisionLookup(rows)(entry);
 /** Explicit alias mapping scoped to one chat and one category; never edits leaves. */
 export function mergeEntities(memory,chat,kind,fromId,toId){
   if(!entityKinds.includes(kind))throw Error('未知实体类型');
@@ -550,20 +742,33 @@ export function mergeEntities(memory,chat,kind,fromId,toId){
   const rawTarget=rawRows.find(x=>x.entity_id===toId);
   if(!rawSource||!rawTarget)throw Error('实体来源已变化，请重新打开');
   const from=entityNameKey(rawSource.name),to=entityNameKey(rawTarget.name);
-  if(!from||!to||from===to)throw Error('记录名称相同');
+  if(!from||!to)throw Error('记录名称无效');
   if(['__proto__','constructor','prototype'].includes(from)||['__proto__','constructor','prototype'].includes(to))throw Error('该名称不能建立合并规则');
   const next=structuredClone(memory);
   next.entityAliases??={};
   next.entityAliases[kind]??={};
-  next.entityAliases[kind][from]={name:source.name,to:rawTarget.name,targetId:toId};
+  const bound=(id,row)=>{
+    const floor=entityOrigin(kind,id);
+    return entityBinding(memory.leaves[floor],chat,floor,row.history?.find(event=>event.floor===floor)?.evidence);
+  };
+  for(const [key,rule] of Object.entries(next.entityAliases[kind])){
+    if(rule.sourceId===fromId||(!rule.sourceId&&key===from&&
+      legacyAliasSource(legacyAliasOrigins(memory,kind),kind,from)===fromId))delete next.entityAliases[kind][key];
+  }
+  next.entityAliases[kind][fromId]={name:source.name,sourceName:rawSource.name,to:rawTarget.name,targetId:toId,sourceId:fromId,
+    sourceBinding:bound(fromId,rawSource),targetBinding:bound(toId,rawTarget)};
   next.revision++;return next;
 }
 export function unmergeEntity(memory,kind,fromName){
   if(!entityKinds.includes(kind))throw Error('未知实体类型');
   const rules=memory.entityAliases?.[kind]||{};
   const normalized=entityNameKey(fromName);
-  const key=Object.hasOwn(rules,normalized)?normalized:
-    Object.keys(rules).find(k=>entityNameKey(rules[k]?.name)===normalized);
+  if(!normalized)throw Error('没有可撤销的合并规则');
+  const matches=Object.hasOwn(rules,fromName)?[fromName]:
+    Object.hasOwn(rules,normalized)?[normalized]:
+      Object.keys(rules).filter(k=>[rules[k]?.name,rules[k]?.sourceName].some(n=>entityNameKey(n)===normalized));
+  if(matches.length>1)throw Error('有多条同名合并，请选择具体记录');
+  const [key]=matches;
   if(!key)throw Error('没有可撤销的合并规则');
   const next=structuredClone(memory);
   delete next.entityAliases[kind][key];
@@ -580,7 +785,9 @@ export function correctEntity(memory,chat,kind,id,values,locks=null){
   if(!editableFields[kind]?.length)throw Error('未知实体类型');
   const entity=deriveState(memory,chat)[kind].find(x=>!x.manual&&x.entity_id===id);
   if(!entity)throw Error('实体已失效，请重新打开');
-  const previous=memory.entityCorrections?.[kind]?.[id]||{};
+  const origin=entityOrigin(kind,id);
+  const saved=memory.entityCorrections?.[kind]?.[id]||{};
+  const previous=bindingMatches(saved.binding,memory.leaves[origin],chat,origin)?saved:{};
   const lockState=locks===null?{...(previous.locks||{})}:Object.fromEntries(
     editableFields[kind].filter(field=>locks?.[field]===true).map(field=>[field,true]));
   const cleaned={};
@@ -612,11 +819,22 @@ export function correctEntity(memory,chat,kind,id,values,locks=null){
     if(lockState[field]&&!Object.hasOwn(cleaned,field))
       cleaned[field]=Object.hasOwn(entity,field)?entity[field]:null;
   }
-  const sources=Object.fromEntries(Object.keys(cleaned).map(field=>
-    [field,entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1]));
+  const sources=Object.fromEntries(Object.keys(cleaned).map(field=>{
+    const version=entity.fieldVersions?.[field]?.at(-1);
+    return [field,version?.validToFloor??version?.validFromFloor??entity.sourceIndex??origin??-1];
+  }));
+  const sourceBindings=Object.fromEntries(Object.keys(cleaned).flatMap(field=>{
+    const floor=sources[field],version=entity.fieldVersions?.[field]?.at(-1);
+    const evidence=version?.validToFloor===null?version.evidence:
+      entity.history?.findLast(event=>event.floor===floor)?.evidence;
+    const binding=entityBinding(memory.leaves[floor],chat,floor,evidence);
+    return binding?[[field,{...binding,value:version?.validToFloor===null?version.value??null:null}]]:[];
+  }));
+  const binding=entityBinding(memory.leaves[origin],chat,origin,
+    entity.history?.find(event=>event.floor===origin)?.evidence);
   const old=memory.entityCorrections||{};
   const next={...memory,entityCorrections:{...old,[kind]:{...(old[kind]||{}),
-    [id]:{values:cleaned,sources,locks:lockState,updatedAt:Date.now()}}},revision:(Number(memory.revision)||0)+1};
+    [id]:{values:cleaned,sources,sourceBindings,binding,locks:lockState,updatedAt:Date.now()}}},revision:(Number(memory.revision)||0)+1};
   return next;
 }
 export function clearEntityCorrection(memory,kind,id){
@@ -632,9 +850,40 @@ function newerThanCorrection(entity,correction,field){
   return Number.isInteger(recorded)&&current>recorded;
 }
 export function activeEntityCorrection(memory,kind,entity,field){
-  const correction=memory.entityCorrections?.[kind]?.[entity.entity_id];
-  return correction?.values!=null&&Object.hasOwn(correction.values,field)&&
-    (correction.locks?.[field]===true||!newerThanCorrection(entity,correction,field));
+  return entity.appliedCorrectionFields?.includes(field)===true;
+}
+// Require direct, narrow positive evidence that this is another physical
+// item. Owner/location differences alone can be ordinary movement.
+function clearlyDistinctItem(change,old){
+  const quote=entityNameKey(change.evidence),name=entityNameKey(change.name);
+  if(!quote||!name)return false;
+  // The distinction must qualify the item name, not a different person or
+  // object elsewhere in the same sentence.
+  const beforeName=quote.split(name).slice(0,-1);
+  // Only a short adjectival phrase immediately before the name is accepted.
+  // An intervening person/action can introduce a transfer of the old item.
+  if(!beforeName.some(prefix=>/(?:另(?:有|一|外一)?|第[二三四五六七八九十2-9])(?:[张件把枚本份条颗块支台](?:同名|[^人把将给被拿放交在这那的，。；、：]{1,6}的)?|个(?:同名)?)$|(?:another|asecond|thesecond)(?:same-named)?$/.test(prefix)))return false;
+  return ['owner','location'].some(field=>{
+    const version=old.fieldVersions?.[field]?.at(-1);
+    if(version?.evidenceStatus!=='verified'||version.validToFloor!==null)return false;
+    const value=entityNameKey(change[field]),previous=entityNameKey(version.value);
+    return Boolean(value&&previous&&value!==previous&&quote.includes(value));
+  });
+}
+// An unlinked namesake can only be updated by information already
+// verified on that candidate, repeated independently in this new quote.
+function matchingItemIdentity(change,old){
+  const quote=entityNameKey(change.evidence);
+  if(![old.name,...(old.aliases||[])].some(name=>{
+    const key=entityNameKey(name);
+    return key&&quote.includes(key);
+  }))return false;
+  return ['owner','location'].some(field=>{
+    const version=old.fieldVersions?.[field]?.at(-1);
+    const value=entityNameKey(change[field]);
+    return version?.evidenceStatus==='verified'&&version.validToFloor===null&&value&&
+      entityNameKey(version.value)===value&&quote.includes(value);
+  });
 }
 const STATE_CHECKPOINT_INTERVAL=128;
 const stateCheckpointCache=new WeakMap();
@@ -656,9 +905,10 @@ function makeStateCheckpoint(memory,isValid,floors,throughFloor,validCount,alias
     archived:Object.fromEntries(entityKinds.map(kind=>[kind,state.archived[kind].map(cloneStateEntity)])),
     ambiguities:Object.fromEntries(entityKinds.map(kind=>[kind,state.ambiguities[kind].slice()])),
     byId:Object.fromEntries(entityKinds.map(kind=>[kind,new Map(state.byId[kind])])),
-    knownAliases:Object.fromEntries(entityKinds.map(kind=>[kind,new Map(state.knownAliases[kind])])),
     timeline:state.timeline.slice(),
-    pendingMergeTargets:[...(state.pendingMergeTargets||[])]
+    pendingMergeTargets:[...(state.pendingMergeTargets||[])],
+    nameCandidates:Object.fromEntries(entityKinds.map(kind=>[kind,new Map([...state.nameCandidates[kind]]
+      .map(([name,keys])=>[name,new Set(keys)]))]))
   };
 }
 function checkpointMatches(checkpoint,memory,isValid,floors,aliasKey){
@@ -678,15 +928,18 @@ function restoreStateCheckpoint(checkpoint){
     archived:Object.fromEntries(entityKinds.map(kind=>[kind,checkpoint.archived[kind].map(cloneStateEntity)])),
     ambiguities:Object.fromEntries(entityKinds.map(kind=>[kind,checkpoint.ambiguities[kind].slice()])),
     byId:Object.fromEntries(entityKinds.map(kind=>[kind,new Map(checkpoint.byId[kind])])),
-    knownAliases:Object.fromEntries(entityKinds.map(kind=>[kind,new Map(checkpoint.knownAliases[kind])])),
     timeline:checkpoint.timeline.slice(),
-    pendingMergeTargets:new Set(checkpoint.pendingMergeTargets||[])
+    pendingMergeTargets:new Set(checkpoint.pendingMergeTargets||[]),
+    nameCandidates:Object.fromEntries(entityKinds.map(kind=>[kind,new Map([...checkpoint.nameCandidates[kind]]
+      .map(([name,keys])=>[name,new Set(keys)]))]))
   };
 }
 export function deriveState(memory,chat,validFloors=null) {
   const isValid=validFloors?index=>validFloors.has(index):index=>leafValid(memory,chat,index);
   const floors=Object.keys(memory.leaves||{}).map(Number).filter(Number.isSafeInteger).sort((a,b)=>a-b);
-  const aliasKey=hashText(JSON.stringify(memory.entityAliases||{}));
+  const applicableAliases=applicableEntityAliases(memory,chat,isValid);
+  const aliasKey=JSON.stringify(memory.entityAliases||{})+'|'+JSON.stringify(
+    entityKinds.map(kind=>[...applicableAliases[kind].edges].map(([id,rule])=>[id,rule.key])));
   const cached=Array.isArray(chat)?stateCheckpointCache.get(chat):null;
   const previous=cached?.aliasKey===aliasKey?cached.checkpoints||[]:[];
   let checkpoint=null;
@@ -702,9 +955,9 @@ export function deriveState(memory,chat,validFloors=null) {
   const archived=restored?.archived||{items:[],scenes:[],characters:[],plans:[]};
   const ambiguities=restored?.ambiguities||{items:[],scenes:[],characters:[],plans:[]};
   const byId=restored?.byId||Object.fromEntries(entityKinds.map(kind=>[kind,new Map()]));
-  const knownAliases=restored?.knownAliases||Object.fromEntries(entityKinds.map(kind=>[kind,new Map()]));
   const timeline=restored?.timeline||[];
   const pendingMergeTargets=restored?.pendingMergeTargets||new Set();
+  const nameCandidates=restored?.nameCandidates||Object.fromEntries(entityKinds.map(kind=>[kind,new Map()]));
   let validCount=checkpoint?.validCount||0;
   for(const i of floors){
     if(checkpoint&&i<=checkpoint.throughFloor)continue;
@@ -716,21 +969,66 @@ export function deriveState(memory,chat,validFloors=null) {
       ...floorUserMessages(chat,i).map(m=>String(m.mes||''))].join('\n')).includes(quote)?'verified':'mismatch';
     for(const [kind,rows] of Object.entries(entry.delta||{})){
       const map=sections[kind];if(!map||!Array.isArray(rows))continue;
-      for(let change of rows){
+      for(const [position,initialChange] of rows.entries()){
+        let change=initialChange;
         const raw=entityNameKey(change.name);if(!raw)continue;
-        const canonical=canonicalEntity(memory,kind,change.name);
-        // Model-supplied IDs only resolve already established entities in this
-        // category; unknown IDs never create new identity associations.
-        const linked=change.entity_id&&byId[kind].get(change.entity_id);
-        const named=map.get(canonical.key);
-        if(change.entity_id&&!linked&&named&&named.entity_id!==change.entity_id){
-          ambiguities[kind].push({name:change.name,sourceIndex:i,
-            reason:'模型引用的实体 ID 与已有同名对象不同；未自动覆盖旧状态'});
+        const index=nameCandidates[kind],edges=applicableAliases[kind].edges;
+        const originId=kind+':'+i+':'+hashText(kind+'|'+raw);
+        const evidenceStatus=evidenceFor(change.evidence);
+        const matches=index.get(raw);
+        const originKey=byId[kind].get(originId);
+        // An update to an existing namesake cannot also be the creation row
+        // of a different object first mentioned later in this same reply.
+        const canCreateOrigin=!change.entity_id&&change.op!=='remove'&&
+          (!matches?.size||change.op==='add');
+        const merge=resolveEntityMerge(edges,change.entity_id||(canCreateOrigin?originId:null));
+        const firstTarget=Boolean(canCreateOrigin&&originKey&&pendingMergeTargets.has(kind+':'+originKey));
+        // An earlier source can write to its target before the target's own
+        // floor. Reserve a slot under the target ID, not its display name.
+        const existingTarget=merge&&byId[kind].get(merge.targetId);
+        const targetFloor=merge?entityOrigin(kind,merge.targetId):null;
+        const targetAhead=merge&&!existingTarget&&(targetFloor>i||(targetFloor===i&&
+          !archived[kind].some(entity=>entity.entity_id===merge.targetId)&&
+          rows.some((row,n)=>n>position&&row.op!=='remove'&&!row.entity_id&&
+            entityNameKey(row.name)===entityNameKey(merge.to))));
+        if(merge&&!existingTarget&&!targetAhead){
+          if(change.op!=='remove')ambiguities[kind].push({name:change.name,sourceIndex:i,
+            reason:'合并目标已不在当前档案；未自动重建'});
           continue;
         }
-        const key=linked||(map.has(canonical.key)?canonical.key:null)||knownAliases[kind].get(raw)||canonical.key;
+        const targetKey=merge?(existingTarget??'\0'+merge.targetId):null;
+        const linked=change.entity_id&&byId[kind].get(change.entity_id);
+        let key=targetKey||(firstTarget?originKey:null)||linked;
+        if(!key&&matches?.size){
+          if(change.entity_id){
+            ambiguities[kind].push({name:change.name,sourceIndex:i,
+              reason:'模型引用的实体 ID 与已有同名对象不同；未自动覆盖旧状态'});
+            continue;
+          }
+          if(change.op==='add'){
+            if(kind==='items'&&evidenceStatus==='verified'&&[...matches].every(candidate=>{
+              const old=map.get(candidate);
+              return old.history?.[0]?.floor!==i&&clearlyDistinctItem(change,old);
+            }))key=raw+'\0'+i;
+            else{
+              ambiguities[kind].push({name:change.name,sourceIndex:i,
+                reason:'已有同名实体却再次声明新增；无法确定是新对象还是重复提取，已保留原状态'});
+              continue;
+            }
+          }else if(matches.size===1)key=matches.values().next().value;
+          else{
+            const identified=evidenceStatus==='verified'&&kind==='items'?
+              [...matches].filter(candidate=>matchingItemIdentity(change,map.get(candidate))):[];
+            if(identified.length===1)key=identified[0];
+            else{
+              ambiguities[kind].push({name:change.name,sourceIndex:i,
+                reason:'存在多个同名对象；请按档案来源区分，未自动修改'});
+              continue;
+            }
+          }
+        }
+        key||=raw;
         const old=map.get(key);
-        const evidenceStatus=evidenceFor(change.evidence);
         const verifiedField=field=>old?.fieldVersions?.[field]?.at(-1)?.evidenceStatus==='verified';
         if(change.op==='remove'){
           if(old&&evidenceStatus!=='verified'&&Object.keys(old.fieldVersions||{}).some(verifiedField)){
@@ -745,21 +1043,17 @@ export function deriveState(memory,chat,validFloors=null) {
                 {...version,validToFloor:i}:version)]));
             archived[kind].push({...old,history,fieldVersions,retiredAtFloor:i});
           }
-          map.delete(key);
+          if(old)for(const name of archiveCollisionNames(old)){
+            const keys=index.get(name);
+            if(keys?.delete(key)&&!keys.size)index.delete(name);
+          }
+          map.delete(key);pendingMergeTargets.delete(kind+':'+key);
           continue;
         }
-        const confirmedMerge=Boolean(old&&canonical.merged&&canonical.targetId===old.entity_id);
-        const firstTargetAppearance=Boolean(old&&raw===key&&pendingMergeTargets.has(kind+':'+key));
-        if(old&&change.op==='add'&&!linked&&!confirmedMerge&&!firstTargetAppearance){
-          ambiguities[kind].push({name:change.name,sourceIndex:i,
-            reason:'已有同名实体却再次声明新增；无法确定是新对象还是重复提取，已保留原状态'});
-          continue;
-        }
-        if(firstTargetAppearance)pendingMergeTargets.delete(kind+':'+key);
-        if(!old&&canonical.merged&&canonical.targetId)pendingMergeTargets.add(kind+':'+key);
-        const entity_id=old?.entity_id||canonical.targetId||
-          (kind+':'+i+':'+hashText(kind+'|'+key));
-        const display=old?.name||canonical.name;
+        if(firstTarget&&key===originKey)pendingMergeTargets.delete(kind+':'+key);
+        if(!old&&targetAhead)pendingMergeTargets.add(kind+':'+key);
+        const entity_id=old?.entity_id||merge?.targetId||originId;
+        const display=old?.name||merge?.to||change.name;
         const aliases=[...(old?.aliases||[])];
         if(raw!==entityNameKey(display)&&!aliases.some(x=>entityNameKey(x)===raw)&&aliases.length<12)
           aliases.push(change.name);
@@ -816,49 +1110,88 @@ export function deriveState(memory,chat,validFloors=null) {
         else delete updated.unverifiedFields;
         map.set(key,updated);
         byId[kind].set(entity_id,key);
-        if(raw!==key&&!map.has(raw))knownAliases[kind].set(raw,key);
+        // Register actual input names, including aliases. Reserve the target's
+        // own name until its source is replayed, so an earlier unrelated
+        // namesake does not accidentally update the placeholder.
+        const displayKey=entityNameKey(display);
+        const aliasNames=aliases.map(entityNameKey);
+        if(raw===displayKey||!pendingMergeTargets.has(kind+':'+key))aliasNames.push(displayKey);
+        for(const name of new Set(aliasNames)){
+          if(!index.has(name))index.set(name,new Set());
+          index.get(name).add(key);
+        }
       }
     }
     validCount++;
   }
-  // Build one checkpoint at the latest completed 128-floor boundary. Avoid
-  // copying the entire accumulated state at every intermediate boundary.
-  if(validCount>=STATE_CHECKPOINT_INTERVAL&&
-    (!checkpoint||validCount-checkpoint.validCount>=STATE_CHECKPOINT_INTERVAL)){
-    const lastIndex=timeline.at(-1)?.sourceIndex;
-    if(Number.isSafeInteger(lastIndex)){
-      checkpoints=checkpoints.filter(x=>x.throughFloor!==lastIndex);
-      checkpoints.push(makeStateCheckpoint(memory,isValid,floors,lastIndex,validCount,aliasKey,
-        {sections,archived,ambiguities,byId,knownAliases,timeline,pendingMergeTargets}));
+  const lastSource=timeline.at(-1)?.sourceIndex??-1;
+  // Preserve the fuller cache only for an explicit shortened view whose
+  // later source actually still exists. A real rewind must be able to warm
+  // a new cache, even when its full validated floor set is supplied.
+  const cachedEnd=cached?.lastSource??-1;
+  const keepsFuller=validFloors!==null&&cachedEnd>lastSource&&
+    cachedEnd<chat?.length&&leafValid(memory,chat,cachedEnd);
+  if(Array.isArray(chat)&&!keepsFuller){
+    // One checkpoint per sufficiently large advance, not one clone per floor.
+    if(validCount>=STATE_CHECKPOINT_INTERVAL&&
+      (!checkpoint||validCount-checkpoint.validCount>=STATE_CHECKPOINT_INTERVAL)){
+      const lastIndex=timeline.at(-1)?.sourceIndex;
+      if(Number.isSafeInteger(lastIndex)){
+        checkpoints=checkpoints.filter(x=>x.throughFloor!==lastIndex);
+        checkpoints.push(makeStateCheckpoint(memory,isValid,floors,lastIndex,validCount,aliasKey,
+          {sections,archived,ambiguities,byId,timeline,pendingMergeTargets,nameCandidates}));
+      }
     }
+    stateCheckpointCache.set(chat,{
+      aliasKey,lastSource,checkpoints:checkpoints.sort((a,b)=>a.throughFloor-b.throughFloor).slice(-4)
+    });
   }
-  // Bound memory usage to a few snapshots regardless of chat length.
-  if(Array.isArray(chat))stateCheckpointCache.set(chat,{
-    aliasKey,checkpoints:checkpoints.sort((a,b)=>a.throughFloor-b.throughFloor).slice(-4)
-  });
   for(const kind of ['items','scenes','characters','plans']){
+    const readAliases=new Map();
+    for(const rule of applicableAliases[kind].readOnly){
+      if(!readAliases.has(rule.targetId))readAliases.set(rule.targetId,[]);
+      readAliases.get(rule.targetId).push(rule.name||rule.key);
+    }
+    const withReadableAliases=base=>{
+      const aliases=readAliases.get(base.entity_id);
+      return aliases?{...base,aliases:[...new Set([...(base.aliases||[]),...aliases])]}:base;
+    };
     for(const [key,baseEntity] of sections[kind]){
-      const entity={...baseEntity};sections[kind].set(key,entity);
+      const entity={...withReadableAliases(baseEntity)};
+      sections[kind].set(key,entity);
       const correction=memory.entityCorrections?.[kind]?.[entity.entity_id];
       if(correction?.values&&typeof correction.values==='object'){
-        let applied=0,stale=0;const lockedFields=[],lockConflicts=[];
+        const origin=entityOrigin(kind,entity.entity_id);
+        if(!bindingMatches(correction.binding,memory.leaves[origin],chat,origin))continue;
+        let stale=0;const appliedFields=[],lockedFields=[],lockConflicts=[];
         for(const [field,value] of Object.entries(correction.values)){
           const sourceVersion=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
+          const fieldBinding=correction.sourceBindings?.[field];
+          const boundFloor=correction.sources?.[field];
+          const fieldLeaf=memory.leaves[boundFloor];
+          const fieldSourceChanged=fieldBinding!=null&&(fieldBinding.deleted||!isValid(boundFloor)||
+            !bindingMatches(fieldBinding,fieldLeaf,chat,boundFloor)||
+            (fieldBinding.fingerprint!==fieldLeaf?.fingerprint&&Object.hasOwn(fieldBinding,'value')&&
+              !Object.is(fieldBinding.value,entity.fieldVersions?.[field]?.findLast(version=>
+                version.validFromFloor<=boundFloor&&(version.validToFloor===null||version.validToFloor>boundFloor))?.value??null)));
           const locked=correction.locks?.[field]===true;
           const newer=newerThanCorrection(entity,correction,field);
+          if(fieldSourceChanged){stale++;continue;}
           if(locked&&newer&&!Object.is(entity[field]??null,value??null))
             lockConflicts.push({field,floor:sourceVersion,extracted:entity[field]??null});
           // Locked fields retain the user's confirmed value; unlocked corrections yield to newer evidence.
           if(!locked&&newer){stale++;continue;}
           if(value===null)delete entity[field];else entity[field]=value;
-          applied++;if(locked)lockedFields.push(field);
+          appliedFields.push(field);if(locked)lockedFields.push(field);
         }
-        entity.manualCorrection=Boolean(applied);
+        entity.manualCorrection=appliedFields.length>0;
+        if(appliedFields.length)Object.defineProperty(entity,'appliedCorrectionFields',{value:appliedFields});
         entity.correctionStale=Boolean(stale);
         if(lockedFields.length)entity.lockedFields=lockedFields;
         if(lockConflicts.length)entity.lockConflicts=lockConflicts;
       }
     }
+    if(readAliases.size)archived[kind]=archived[kind].map(withReadableAliases);
     for(const m of memory.manual?.[kind]||[]){
       // Manual notes do not silently overwrite AI-generated structured facts.
       sections[kind].set(m.id,{name:m.text,manual:true});
@@ -877,7 +1210,9 @@ export function deriveState(memory,chat,validFloors=null) {
     state[kind]=state[kind].filter(keep);
     archived[kind]=archived[kind].filter(keep);
   }
-  return {timeline,...state,archived,ambiguities,removed};
+  return {timeline,...state,archived,ambiguities,removed,activeAliasKeys:
+    Object.fromEntries(entityKinds.map(kind=>[kind,[...applicableAliases[kind].edges.values(),
+      ...applicableAliases[kind].readOnly].map(rule=>rule.key)]))};
 }
 // Cache only derived injection state. Canonical chat metadata stays the source of truth.
 // Every reuse rechecks current swipe/user fingerprints, so source edits invalidate it.
@@ -1262,23 +1597,37 @@ export function recentAiStart(chat,keep=3){
   if(!indices.length)return 0;
   return n===0?chat.length:indices.length<=n?0:indices[indices.length-n];
 }
+// Chapters arrive in dependency order from validChapters. Compute the first
+// source floor and parented IDs once, then group the roots the planner needs.
+function compressionForest(memory,chat){
+  const chapters=validChapters(memory,chat),first=new Map(),parented=new Set();
+  for(const chapter of chapters){
+    let floor=Infinity;
+    for(const id of chapter.children){
+      parented.add(id);
+      floor=Math.min(floor,id.startsWith('floor:')?Number(id.slice(6)):(first.get(id)??Infinity));
+    }
+    first.set(chapter.id,floor);
+  }
+  const byLevel=new Map();
+  for(const chapter of chapters){
+    if(parented.has(chapter.id))continue;
+    const group=byLevel.get(chapter.level)||[];
+    group.push({id:chapter.id,summary:chapter.summary,time:chapter.time,floor:first.get(chapter.id)});
+    byLevel.set(chapter.level,group);
+  }
+  return {parented,byLevel};
+}
+function rootsAtLevel(memory,chat,level,forest){
+  const {parented,byLevel}=forest;
+  if(level===0)return Object.keys(memory.leaves||{}).map(Number)
+    .filter(i=>!parented.has('floor:'+i)&&leafValid(memory,chat,i))
+    .sort((a,b)=>a-b).map(i=>({id:'floor:'+i,summary:memory.leaves[i].summary,time:memory.leaves[i].time,floor:i}));
+  return (byLevel.get(level)||[]).sort((a,b)=>a.floor-b.floor);
+}
 /** Valid root forest, ordered by their earliest source floor rather than creation time. */
 export function compressionRoots(memory,chat,level){
-  const chapters=validChapters(memory,chat),byId=new Map(chapters.map(c=>[c.id,c]));
-  const parented=new Set(chapters.flatMap(c=>c.children));
-  function firstFloor(id,seen=new Set()){
-    if(seen.has(id))return Infinity;
-    seen.add(id);
-    if(id.startsWith('floor:'))return Number(id.slice(6));
-    const node=byId.get(id);
-    return node?Math.min(...node.children.map(x=>firstFloor(x,new Set(seen)))):Infinity;
-  }
-  if(level===0)return Object.keys(memory.leaves||{}).map(Number)
-    .filter(i=>leafValid(memory,chat,i)&&!parented.has('floor:'+i))
-    .sort((a,b)=>a-b).map(i=>({id:'floor:'+i,summary:memory.leaves[i].summary,time:memory.leaves[i].time,floor:i}));
-  return chapters.filter(c=>c.level===level&&!parented.has(c.id))
-    .map(c=>({id:c.id,summary:c.summary,time:c.time,floor:firstFloor(c.id)}))
-    .sort((a,b)=>a.floor-b.floor);
+  return rootsAtLevel(memory,chat,level,compressionForest(memory,chat));
 }
 /** Pure planner. Threshold of zero disables that compression level. */
 export function nextCompression(memory,chat,settings){
@@ -1296,10 +1645,11 @@ export function nextCompression(memory,chat,settings){
     const level=Number(chapter.level);
     if(Number.isSafeInteger(level)&&level>maxLevel&&level<=chapters.length)maxLevel=level;
   }
+  let forest;
   for(let level=0;level<=maxLevel;level++){
     const threshold=Math.trunc(thresholds[Math.min(level,2)]);
     if(!Number.isFinite(threshold)||threshold<2||threshold>100)continue;
-    const roots=compressionRoots(memory,chat,level);
+    const roots=rootsAtLevel(memory,chat,level,forest??=compressionForest(memory,chat));
     const keep=level===0?Math.max(0,Math.trunc(Number(opts.leafKeepRecent??3))):0;
     if(roots.length<threshold+keep)continue;
     for(let offset=0;offset+threshold<=roots.length-keep;offset+=threshold){
@@ -1339,58 +1689,50 @@ export function automaticFloorIndices(memory,chat,delay=DEFAULT_SUMMARY_DELAY){
     return task?.status!=='cooldown'||Number(task.nextRetryAt||0)<=now;
   });
 }
+function hideCutoff(chat,settings){
+  const cfg=settings.summary||{};
+  const autoDelay=settings.autoSummary===false?0:Number(cfg.delayFloors)||0;
+  return recentAiStart(chat,Math.max(0,Number(cfg.keepRecent)||0,autoDelay));
+}
+function hasHideCoverage(memory,chat,index,coverage,inputs){
+  const leaf=memory.leaves?.[index];
+  if(!messageFingerprint(chat[index])||!leaf?.userFingerprint||leaf.archivesIncomplete||
+    (coverage&&!coverage.has(index))||!leafValid(memory,chat,index))return false;
+  // Legacy summaries lack a coverage marker, so keep possible old truncations visible.
+  return leaf.sourceComplete===true||(String(chat[index].mes||'').length<=16000&&
+    inputs.map(i=>String(chat[i].mes||'')).join('\n\n').length<=6000);
+}
+const pluginHidden=message=>Boolean(message?.is_system&&message.extra?.story_memory_hidden);
+const mayAutoHide=message=>!message.is_system&&!message.extra?.story_memory_hidden;
 /**
- * Only exclude messages already covered by an unchanged AI leaf. A leaf covers
- * its AI reply and contiguous user inputs since the preceding AI reply.
- * Other system messages, unprocessed AI replies and the recent window are
- * never hidden. The actual chat contents are not deleted.
+ * Only exclude unchanged originals covered by the selected memory and older
+ * than the protected window. Do not hide tool rows or user/system-marked rows.
  */
 export function hideReadyIndices(memory,chat,settings,coverage=null){
-  const cfg=settings.summary||{};
-  if(!cfg.autoHide)return [];
-  const preserved=Math.max(0,Number(cfg.keepRecent)||0,Number(cfg.delayFloors)||0);
-  const cutoff=recentAiStart(chat,preserved);
+  if(!settings.summary?.autoHide)return [];
+  const cutoff=hideCutoff(chat,settings);
   const result=new Set();
   for(let index=0;index<cutoff;index++){
-    const m=chat[index],fp=messageFingerprint(m);
-    if(!fp || !leafValid(memory,chat,index) || !memory.leaves[index].userFingerprint||memory.leaves[index].archivesIncomplete||
-      (coverage&&!coverage.has(index)))continue;
-    const fullText=String(m.mes||'');
-    const inputs=floorUserMessages(chat,index);
-    // Legacy summaries lack a coverage marker, so keep possible old truncations visible.
-    if(memory.leaves[index].sourceComplete!==true &&
-      (fullText.length>16000||inputs.map(u=>String(u.mes||'')).join('\n\n').length>6000))continue;
-    if(!m.is_system && !m.extra?.story_memory_hidden)result.add(index);
-    // The summary request includes user messages belonging to this floor.
-    for(let i=index-1;i>=0;i--){
-      const user=chat[i];
-      if(!user||user.is_system&&!user.extra?.story_memory_hidden)break;
-      if(!user.is_user)break;
-      if(!user.is_system&&!user.extra?.story_memory_hidden)result.add(i);
-    }
+    const message=chat[index];
+    if(!messageFingerprint(message)||(!mayAutoHide(message)&&!pluginHidden(message)))continue;
+    const inputs=floorUserIndices(chat,index);
+    if(!hasHideCoverage(memory,chat,index,coverage,inputs))continue;
+    if(mayAutoHide(message))result.add(index);
+    for(const i of inputs)if(mayAutoHide(chat[i]))result.add(i);
   }
   return [...result].sort((a,b)=>a-b);
 }
 
-/** A changed AI reply or edited source user text must be restored to the prompt. */
-export function staleHiddenIndices(memory,chat,coverage=null){
-  const result=new Set();
-  for(let i=0;i<(chat?.length||0);i++){
-    const m=chat[i];
-    if(!m?.is_system||!m.extra?.story_memory_hidden)continue;
-    if(m.is_user){
-      // Deleting its paired AI turn can otherwise strand a user message invisible.
-      let j=i+1;
-      while(chat[j]?.is_user)j++;
-      if(!chat[j]?.extra?.story_memory_hidden||!leafValid(memory,chat,j)||memory.leaves[j].archivesIncomplete||(coverage&&!coverage.has(j)))result.add(i);
-      continue;
-    }
-    if(leafValid(memory,chat,i)&&!memory.leaves[i].archivesIncomplete&&(!coverage||coverage.has(i)))continue;
-    result.add(i);
-    for(let j=i-1;j>=0;j--){
-      const u=chat[j];if(!u?.is_user)break;
-      if(u.is_system&&u.extra?.story_memory_hidden)result.add(j);
-    }
+/** Restore hidden originals with stale/incomplete coverage, including the recent window. */
+export function staleHiddenIndices(memory,chat,coverage=null,settings=null){
+  const cutoff=settings?hideCutoff(chat,settings):chat?.length||0;
+  const keepHidden=new Set();
+  for(let index=0;index<cutoff;index++){
+    if(chat[index]?.is_user||!pluginHidden(chat[index]))continue;
+    const inputs=floorUserIndices(chat,index);
+    if(!hasHideCoverage(memory,chat,index,coverage,inputs))continue;
+    keepHidden.add(index);
+    for(const i of inputs)if(pluginHidden(chat[i]))keepHidden.add(i);
   }
-  return [...result].sort((a,b)=>a-b);
+  return (chat||[]).flatMap((message,i)=>pluginHidden(message)&&!keepHidden.has(i)?[i]:[]);
 }

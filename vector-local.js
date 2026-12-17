@@ -73,6 +73,7 @@ export function embeddingEndpoint(url){
 }
 export async function embed(settings,texts,signal){
   if(!texts?.length)return [];
+  if(signal?.aborted)throw Error('向量请求已取消');
   const cfg=settings.vector||{};
   if(!cfg.key?.trim()||!cfg.model?.trim())throw Error('请配置独立向量 API Key 和模型');
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
@@ -86,10 +87,21 @@ export async function embed(settings,texts,signal){
     if(!response.ok)throw Error('Embedding 请求失败（HTTP '+response.status+'）');
     const result=await response.json();
     if(!Array.isArray(result?.data))throw Error('Embedding 返回格式错误');
-    const sorted=[...result.data].sort((a,b)=>a.index-b.index);
-    if(sorted.length!==texts.length)throw Error('Embedding 返回数量不一致');
-    return sorted.map(x=>{
-      const v=x.embedding;
+    const data=result.data;
+    if(data.length!==texts.length)throw Error('Embedding 返回数量不一致');
+    // Some compatible endpoints omit every index and return the input order.
+    // If indices are present, require a permutation; a partial or duplicate
+    // index would bind an embedding to the wrong archive or summary.
+    const indexed=data.some(row=>row&&Object.hasOwn(row,'index'));
+    const ordered=new Array(data.length);
+    for(const [position,row] of data.entries()){
+      const index=indexed?row?.index:position;
+      if(!Number.isInteger(index)||index<0||index>=data.length||ordered[index]!==undefined)
+        throw Error('Embedding 返回索引不合法');
+      ordered[index]=row??null;
+    }
+    return ordered.map(x=>{
+      const v=x?.embedding;
       if(!Array.isArray(v)||!v.length||v.length>8192||!v.every(Number.isFinite))throw Error('Embedding 向量不合法');
       return v;
     });
@@ -254,7 +266,7 @@ export function similarityThreshold(value){
   const raw=Number(value);
   return Math.max(-1,Math.min(1,Number.isFinite(raw)?raw:0.35));
 }
-export async function recall(ctx,memory,settings,query,signal){
+export async function recall(ctx,memory,settings,query,signal,keepFallback){
   if(!settings.vector?.enabled||!query?.trim())return [];
   const prefix=scopeId(ctx,settings),current=new Map(candidates(ctx,memory).map(x=>[x.key,x.text]));
   const [q]=await embed(settings,[query.slice(-1800)],signal),target=normalizeEmbedding(q);
@@ -264,5 +276,6 @@ export async function recall(ctx,memory,settings,query,signal){
   const limit=Math.max(1,Math.min(10,Number(settings.vector.topK)||5));
   const pool=settings.vector.rerankEnabled?Math.max(limit,Math.min(30,Number(settings.vector.rerankCandidates)||15)):limit;
   const ranked=topVectorMatches(cached,current,target,threshold,pool);
+  if(settings.vector.rerankEnabled&&ranked.length>=2)keepFallback?.(ranked.slice(0,limit));
   return selectRecallHits(settings,query,ranked,signal);
 }

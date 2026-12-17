@@ -227,20 +227,6 @@ export async function requestChat(channel,messages,ctx,externalSignal) {
     throw new ApiFault('副 API 网络传输失败',502,'network_error');
   }finally{clearTimeout(timer);externalSignal?.removeEventListener('abort',onAbort);}
 }
-export function extractJSONObject(response) {
-  const text=String(response||'').trim().replace(/<thinking>[\s\S]*?<\/thinking>/gi,'');
-  try{return JSON.parse(text);}catch{}
-  let first=-1,depth=0,quoted=false,escape=false;
-  for(let i=0;i<text.length;i++){
-    const ch=text[i];
-    if(first<0){if(ch==='{'){first=i;depth=1;}continue;}
-    if(quoted){if(escape)escape=false;else if(ch==='\\')escape=true;else if(ch==='"')quoted=false;}
-    else if(ch==='"')quoted=true;
-    else if(ch==='{')depth++;
-    else if(ch==='}'&&--depth===0){try{return JSON.parse(text.slice(first,i+1));}catch{break;}}
-  }
-  throw new ApiFault('摘要未返回可解析 JSON',422,'invalid_summary_json');
-}
 const L0_EVIDENCE="【原文证据】结构化新增与状态变更必须基于本轮实际原文；每条结构化新增或变更都要填 evidence，必须原样引用本轮原文中一段连续短句（含标点），不能拼接、改写或引用历史记忆冒充本轮证据。证据不足时保留在摘要作为未核实说法，不覆盖已有事实。";
 const PREVIOUS_L0_CHARACTERS="【人物 characters】重要新人物首次明确出现才 add；身份、关系、位置、状态及在场情况有原文证据才 update。knowledge 每项包含 fact、stance、evidence，可有 op、provenance；stance 只能为 knows（知道）、suspects（怀疑）、believes（相信但未证实）、hides（知情但隐瞒），provenance 为 firsthand/secondhand/unknown。人物未听见、未在场、未知晓的旁白秘密不得归为其知识；转述不能算亲历。明确进入或离场才设置 presence；认知变化才 upsert，明确纠正旧认知才 remove，不因沉默删除知识。";
 const L0_CHARACTERS=PREVIOUS_L0_CHARACTERS.replace("。knowledge", "。首次登记重要人物，或本轮首次明确交代其身份、职业或长期背景时，有本轮原文依据才用一句话填写 description（角色简介）。简介未变化或无依据则省略，不拿临时动作、位置或推测凑简介。knowledge");
@@ -273,7 +259,6 @@ const PRIOR_RELEASE_L0=CANDIDATE_L0
   .replace('已有实体只有实际发生变化才 update','已有实体仅在实际变化或本轮首次明确补全重要资料时 update')
   .replace(L0_EVIDENCE,'【原文证据】每条结构化新增或变更都要填 evidence，必须原样引用本轮原文中一段连续短句（含标点），不可拼接。只填该证据支持的新值，未变或无据即省略；未证实的说法只留摘要。')
   .replace('只从本轮明确的日期或时刻提取剧情时间','只提取本轮主线时间；回忆、梦境、转述的时空仅入摘要')
-  .replace('location 只写本轮结束时明确所在的场所','location 只写本轮结束时明确所在的场所')
   .replace('owner、location、quantity 仅在原文证实时填写，旧物品无变化不更新。','owner、location、quantity 有据才填；明确不再持有才清除旧 owner。遗失或被盗记状态，不移除档案。')
   .replace('update 用于已匹配实体的实际变化。remove 仅在原文明示实体丢失、删除或终止时使用','update 只写有据的新字段或变化。remove 仅用于明确销毁、删除或终止，不用于暂时失踪或遗失')
   .replace('只有本轮确认开始、推进、完成、取消或失效时才更新 status','只有本轮客观确认开始、推进、完成、取消或失效时才改 status；自称、误信不算完成');
@@ -285,9 +270,11 @@ const ARCHIVE_GUIDANCE={
   characters:"【人物 characters】身份、关系、位置、在场及持续状态有据才写。首次明确职业、身份或长期背景，有本轮原文依据才用一句话填写 description；简介未变化或无依据则省略。临时动作只进摘要。明确在场或离场才填 presence（present/absent，未知省略）。knowledge 分清 knows、suspects、believes、hides 与 firsthand、secondhand、unknown。只记本人亲历或获悉；未在场、未听见不得猜知情，转述不算亲历。fact 用已明确的姓名或称呼，无称呼可省人称。逐项对照已登记 knowledge，同一人物、事实、立场、来源仅改措辞或复述，直接省略该条；例如再次复述同一刻字和气味，不另写一条。认知变化才 upsert，明确纠正才 remove，沉默不删除。",
   plans:"【计划 plans】登记重要承诺、任务、目标和伏笔（plan/suspense）。客观确认开始、推进、完成、取消或失效才改 status；用直接交代变化的原话作证据。自称或误信不算完成，未提及不等于结束，复述不重开旧计划。",
 };
-const ARCHIVE_POLISH_L0=PREVIOUS_RELEASE_L0.split("\n").map(line=>
-  Object.values(ARCHIVE_GUIDANCE).find(rule=>rule.split("】")[0]===line.split("】")[0])||line
-).join("\n");
+const l0Section=line=>line.split('】',1)[0];
+const archiveGuidanceBySection=new Map(Object.values(ARCHIVE_GUIDANCE).map(line=>[l0Section(line),line]));
+const ARCHIVE_POLISH_L0=PREVIOUS_RELEASE_L0.split('\n').map(line=>
+  archiveGuidanceBySection.get(l0Section(line))??line
+).join('\n');
 export const DEFAULT_SUMMARY_PROMPT=ARCHIVE_POLISH_L0
   .replace("身份、关系、位置、在场及持续状态有据才写。","身份、关系、位置有据才写。")
   .replace("临时动作只进摘要。","status 只填当前持续且有原文依据的状态，无则省略。例：「交回门卡、约周五见面」不填人物 status；「仍在发烧」填「仍在发烧」。交接归物品、约定与日程归计划。")
@@ -350,10 +337,7 @@ export function composeL0Prompt(settings){
   if(custom)body=saved;
   else{
     body=DEFAULT_SUMMARY_PROMPT.split('\n').filter(line=>{
-      if(line.startsWith('【输出】')||line.startsWith('JSON 字段示例')||
-        line.startsWith('{"summary":')||line.startsWith('"items":')||
-        line.startsWith('"scenes":')||line.startsWith('"characters":')||
-        line.startsWith('"plans":')||line.startsWith('没有变化的 items'))return false;
+      if(line.startsWith('【输出】'))return false; // Format is appended separately.
       if(line.startsWith('【物品 items】'))return enabled.includes('items');
       if(line.startsWith('【场景 scenes】'))return enabled.includes('scenes');
       if(line.startsWith('【人物 characters】'))return enabled.includes('characters');

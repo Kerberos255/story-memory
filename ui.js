@@ -1,6 +1,6 @@
 import {knowledgePreviewRoles,knowledgePreviewRows} from './knowledge-preview.js';
 import {chatScopeKey} from './chat-scope.js';
-import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,exactArchiveCollisions,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,archiveCollisionLookup,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -102,10 +102,11 @@ function textStats(){
 }
 
 // Numeric fields should enforce the same range in the UI and saved settings.
-function settingNumber(input,label,min,max,{integer=true,optional=false}={}){
+function settingNumber(input,label,min,max,{integer=true,optional=false,fallback,fallbackEdits}={}){
   const raw=String(input.value??'').trim(),value=Number(raw);
   if(optional&&raw===''){input.setAttribute('aria-invalid','false');return null;}
   if(raw===''||!Number.isFinite(value)||(integer&&!Number.isSafeInteger(value))||value<min||value>max){
+    if(fallback!==undefined){fallbackEdits?.set(input,fallback);return fallback;}
     input.setAttribute('aria-invalid','true');input.focus?.();
     throw Error(max===Infinity?label+'须为正整数':label+'须为 '+min+' 到 '+max+' 的'+(integer?'整数':'数字'));
   }
@@ -786,11 +787,23 @@ export function mountUI(api){
     head.append(el('span','',label),svg('chevron'));
     return head;
   }
-  function entityMergeControl(kind,entry,entries,aliases,inline=false){
+  function mergeRecordLabels(entries){
+    const seen=new Set(),duplicates=new Set();
+    for(const entry of entries){
+      const key=entityNameKey(entry.name);
+      if(seen.has(key))duplicates.add(key);
+      seen.add(key);
+    }
+    return entry=>{
+      if(!duplicates.has(entityNameKey(entry.name)))return entry.name;
+      const floor=entry.history?.[0]?.floor??entry.sourceIndex;
+      const label=[Number.isSafeInteger(floor)?'#'+floor:'',entry.owner||entry.location||''].filter(Boolean).join(' · ');
+      return label?entry.name+'（'+label.slice(0,60)+'）':entry.name;
+    };
+  }
+  function entityMergeControl(kind,entry,entries,aliases){
     if(entries.length<2&&!aliases.length)return null;
-    const panel=el(inline?'div':'details',inline?'sm-entity-panel-content':'sm-entity-history sm-entity-merge');
-    const heading=aliases.length?'合并称呼 · 已合并 '+aliases.length+' 个':'合并称呼';
-    if(!inline)panel.append(disclosureHeading(heading));
+    const panel=el('div','sm-entity-panel-content');
     const inside=el('div','sm-entity-merge-content');
     if(entries.length>1){
       inside.append(el('p','sm-entity-hint','确认两条记录属于同一实体后再合并；不会修改原始摘要。'));
@@ -798,9 +811,10 @@ export function mountUI(api){
       const picker=el('select','sm-input sm-select');
       picker.setAttribute('aria-label','合并到哪条记录');
       const blank=el('option','','选择同一实体…');blank.value='';picker.append(blank);
+      const recordLabel=mergeRecordLabels(entries);
       for(const other of entries){
         if(other.entity_id===entry.entity_id)continue;
-        const option=el('option','',other.name);option.value=other.entity_id;picker.append(option);
+        const option=el('option','',recordLabel(other));option.value=other.entity_id;picker.append(option);
       }
       const merge=button('合并到所选记录',()=>{
         if(!picker.value)return showNotice('请先选择目标记录');
@@ -814,10 +828,10 @@ export function mountUI(api){
     }
     if(aliases.length){
       const aliasBox=el('div','sm-entity-aliases');
-      aliasBox.append(el('small','sm-help','已合并别名'));
+      aliasBox.append(el('small','sm-help','合并记录'));
       for(const rule of aliases){
         const row=el('div','sm-entity-alias');
-        row.append(el('span','',rule.name));
+        row.append(el('span','',(rule.label??rule.name)+(rule.inactive?'（当前分支未生效）':'')));
         row.append(button('撤销合并',()=>{
           try{api.unmergeAlias(kind,rule.key||rule.name);showNotice('已撤销合并');}
           catch(e){showNotice(e?.message||'撤销失败');}
@@ -858,19 +872,16 @@ export function mountUI(api){
     }
     return wrap;
   }
-  function entityCorrection(kind,entry,inline=false){
+  function entityCorrection(kind,entry){
     const fields={items:['name','description','location','owner','status','quantity'],
       scenes:['name','description','location','status'],
       characters:['name','description','location','status','relationship','presence'],
       plans:['name','description','location','status','time']}[kind]||[];
     const labels={name:'名称',description:'说明',location:'位置',owner:'归属',status:'状态',
       quantity:'数量',relationship:'关系',presence:'在场状态',time:'故事时间'};
-    const panel=el(inline?'div':'details',inline?'sm-entity-panel-content':'sm-entity-history sm-entity-correction');
-    if(!inline)panel.append(disclosureHeading(
-      entry.lockedFields?.length?'人工纠错 · 已锁定 '+entry.lockedFields.length+' 项':
-      entry.correctionStale?'人工纠错 · 部分待核对':entry.manualCorrection?'人工纠错 · 已生效':'人工纠错'));
+    const panel=el('div','sm-entity-panel-content');
     const content=el('div','sm-entity-correction-content');
-    content.append(el('p','sm-help','未锁定的纠错在新证据出现时自动更新；锁定的字段保留人工确认值，解除锁定后可恢复最新提取结果。'));
+    content.append(el('p','sm-help','来源有效时，锁定值不随新剧情更新。改写或删除来源后，相关纠错可能不再生效。'));
     if(entry.lockConflicts?.length){
       const names=entry.lockConflicts.map(x=>(labels[x.field]||x.field)+'（#'+x.floor+'）').join('、');
       content.append(el('p','sm-help sm-lock-conflict','新剧情与锁定字段不一致：'+names+'。请核对后决定保留锁定值，或解除锁定使用最新提取结果。'));
@@ -916,14 +927,14 @@ export function mountUI(api){
     return panel;
   }
   function entityDrawer(kind,entry,entries,rules){
-    const aliases=rules.filter(([,rule])=>rule.targetId===entry.entity_id||
+    const aliases=rules.filter(([,rule])=>rule.targetId?rule.targetId===entry.entity_id:
       entityNameKey(rule.to)===entityNameKey(entry.name)).map(([key,rule])=>({...rule,key}));
     const id=kind+':'+entry.entity_id;
     const sections=[
       ['history','变更记录 · '+(entry.history?.length||0),Boolean(entry.history?.length),()=>entityHistoryDetails(entry,true)],
       ['correction','人工纠错'+(entry.lockedFields?.length?' · 已锁 '+entry.lockedFields.length:
-        entry.correctionStale?' · 部分待核对':entry.manualCorrection?' · 已生效':''),true,()=>entityCorrection(kind,entry,true)],
-      ['merge','合并称呼',entries.length>=2||aliases.length>0,()=>entityMergeControl(kind,entry,entries,aliases,true)]
+        entry.correctionStale?' · 有未生效项':entry.manualCorrection?' · 已生效':''),true,()=>entityCorrection(kind,entry)],
+      ['merge','合并称呼',entries.length>=2||aliases.length>0,()=>entityMergeControl(kind,entry,entries,aliases)]
     ].filter(([, ,enabled])=>enabled);
     const root=el('div','sm-entity-drawer-root'),tabs=el('div','sm-entity-tabs');
     tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',entry.name+' · 详情选项');
@@ -966,7 +977,7 @@ export function mountUI(api){
     body.classList.add('sm-show-removed');
     title('已移出',heading+' · '+rows.length+' 条',back);
     const list=el('section','sm-removed-list');body.append(list);
-    const current=[...(state[kind]||[]),...(state.archived?.[kind]||[])];
+    const findCollisions=archiveCollisionLookup([...(state[kind]||[]),...(state.archived?.[kind]||[])]);
     const key='removed:'+kind;
     const paint=()=>{
       list.replaceChildren();
@@ -975,7 +986,7 @@ export function mountUI(api){
         const row=el('div','sm-removed-row');row.dataset.entryId=entry.entity_id;
         const copy=el('div','sm-removed-copy');
         copy.append(el('strong','',entry.name));
-        const collisions=exactArchiveCollisions(entry,current);
+        const collisions=findCollisions(entry);
         let compare;
         if(collisions.length){
           compare=el('details','sm-removed-compare');compare.open=expandedRemoved.has(entry.entity_id);
@@ -1023,7 +1034,19 @@ export function mountUI(api){
       if(kind==='plans'||kind==='characters')return (b.sourceIndex??-1)-(a.sourceIndex??-1);
       return 0;
     });
-    const rules=Object.entries(mem.entityAliases?.[kind]||{});
+    const activeAliasKeys=new Set(state.activeAliasKeys?.[kind]||[]);
+    const aliasEntries=Object.entries(mem.entityAliases?.[kind]||{}).filter(([,rule])=>rule);
+    const aliasCounts=new Map();
+    for(const [,rule] of aliasEntries){
+      const name=entityNameKey(rule.name);
+      aliasCounts.set(name,(aliasCounts.get(name)||0)+1);
+    }
+    const rules=aliasEntries.map(([key,rule])=>{
+      const sourceFloor=rule.sourceId?.split(':')[1];
+      const label=sourceFloor!==undefined&&aliasCounts.get(entityNameKey(rule.name))>1?
+        rule.name+'（#'+sourceFloor+'）':rule.name;
+      return [key,{...rule,label,inactive:!activeAliasKeys.has(key)}];
+    });
     const join=(...values)=>[...new Set(values.filter(Boolean))].join(' · ');
     const extract=x=>{
       const knowledge=new Map();
@@ -1056,7 +1079,7 @@ export function mountUI(api){
         title:x.name,status:kind==='plans'?'':x.status||'',description:x.description||'',
         omitEmptyDescription:true,sourceQuote,
         earlierDescription:Boolean(planSource&&Number.isInteger(descriptionFloor)&&descriptionFloor<planSource.floor),
-        subtitle:x.correctionStale?'新剧情已更新部分人工纠错':x.manualCorrection?'人工确认过的记录':'',
+        subtitle:x.correctionStale?'部分纠错未生效':x.manualCorrection?'人工确认过的记录':'',
         place:kind==='items'?join(x.owner,x.location):'',
         secondary:kind==='plans'?join(x.time,x.location):
           kind==='characters'?join(x.relationship,x.location):kind==='scenes'&&showLocation?x.location:'',
@@ -1088,6 +1111,7 @@ export function mountUI(api){
     const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().trim();
     const aliasesById=new Map(),aliasesByName=new Map();
     for(const [,rule] of rules){
+      if(rule.inactive)continue;
       const map=rule.targetId?aliasesById:aliasesByName;
       const key=rule.targetId||entityNameKey(rule.to);
       if(!map.has(key))map.set(key,[]);
@@ -1145,7 +1169,7 @@ export function mountUI(api){
         '#'+issue.sourceIndex+' · '+issue.name+'：'+issue.reason));
       body.append(notice);
     }
-    const aliases=Object.entries(mem.entityAliases?.[kind]||{}).map(([key,rule])=>({...rule,key}));
+    const aliases=rules.map(([key,rule])=>({...rule,key}));
     if(entries.length>=2||aliases.length){
       const panel=el('details','sm-manual sm-entity-merge-panel');
       const heading=el('summary','sm-manual-head');
@@ -1156,13 +1180,14 @@ export function mountUI(api){
       inside.append(el('p','sm-help','确认是同一对象后再合并，之后可以撤销。'));
       if(entries.length>=2){
         const pair=el('div','sm-fields-grid');
+        const recordLabel=mergeRecordLabels(entries);
         function entityPicker(titleText){
           const field=el('label','sm-field');
           field.append(el('span','sm-field-label',titleText));
           const picker=el('select','sm-input sm-select');
           const empty=el('option','','请选择…');empty.value='';picker.append(empty);
           for(const row of entries){
-            const choice=el('option','',row.name);choice.value=row.entity_id;picker.append(choice);
+            const choice=el('option','',recordLabel(row));choice.value=row.entity_id;picker.append(choice);
           }
           field.append(picker);return {field,picker};
         }
@@ -1186,7 +1211,7 @@ export function mountUI(api){
         const ruleList=el('div','sm-entity-alias-list');
         for(const rule of aliases){
           const line=el('div','sm-entity-alias-row');
-          line.append(el('span','',rule.name+' → '+rule.to));
+          line.append(el('span','',(rule.label??rule.name)+' → '+rule.to+(rule.inactive?'（当前分支未生效）':'')));
           line.append(button('撤销合并',()=>{
             try{api.unmergeAlias(kind,rule.key||rule.name);showNotice('已撤销合并');}
             catch(e){showNotice(e.message||'撤销失败');}
@@ -1610,28 +1635,28 @@ export function mountUI(api){
     let draftNote=null;
     const saveBar=el('div','sm-settings-save'),save=button('保存设置',()=>{
       try{
-        const next=structuredClone(cfg);
+        const next=structuredClone(cfg),fallbackEdits=new Map();
+        const readEnabled=(active,control,label,min,max,saved,options={})=>
+          settingNumber(control.input,label,min,max,{...options,fallback:active?undefined:saved,fallbackEdits});
         next.enabled=enabled.input.checked;next.autoSummary=auto.input.checked;
         next.api.mode=mode.value==='main'?'main':'custom';
         next.api.url=apiUrl.input.value.trim();next.api.key=apiKey.input.value.trim();
         next.api.model=modelInput.value.trim();
-        const tempChanged=String(temp.input.value).trim()!==String(cfg.api.temperature);
-        next.api.temperature=next.api.mode==='custom'||tempChanged
-          ?settingNumber(temp.input,'温度',0,2,{integer:false}):cfg.api.temperature;
+        next.api.temperature=readEnabled(next.api.mode==='custom',temp,'温度',0,2,cfg.api.temperature,{integer:false});
         next.api.thinkLevel=thinking.value;
         const savedOutput=cfg.api.maxTokens==null?'':String(cfg.api.maxTokens);
         next.api.maxTokens=next.api.mode==='custom'||String(max.input.value).trim()!==savedOutput
           ?settingNumber(max.input,'输出上限',256,65536,{optional:true}):cfg.api.maxTokens;
-        next.api.timeoutSeconds=next.api.mode==='custom'
-          ?settingNumber(wait.input,'等待时间',1,Infinity)
-          :summaryTimeoutSeconds(settingsDraft?.api??api.settings().api);
+        next.api.timeoutSeconds=readEnabled(next.api.mode==='custom',wait,'等待时间',1,Infinity,
+          summaryTimeoutSeconds(settingsDraft?.api??api.settings().api));
         if(next.api.mode==='custom')Object.assign(next.api,extraEditor.read());
         else{
           const savedApi=(settingsDraft??api.settings()).api;
           for(const key of ['include','exclude','headers'])next.api[key]=structuredClone(savedApi[key]);
         }
         next.summary.keepRecent=settingNumber(recent.input,'保留正文',0,50);
-        next.summary.delayFloors=settingNumber(delay.input,'延迟摘要',0,50);
+        next.summary.delayFloors=readEnabled(next.autoSummary,delay,'延迟摘要',0,50,
+          cfg.summary.delayFloors??DEFAULT_SUMMARY_DELAY);
         next.summary.autoHide=hide.input.checked;
         next.summary.leafBatchThreshold=settingNumber(leafBatch.input,'L1 压缩阈值',0,100);
         next.summary.leafKeepRecent=settingNumber(leafKeep.input,'暂不合并的楼层摘要',0,50);
@@ -1647,22 +1672,26 @@ export function mountUI(api){
         delete next.injection.summary;
         delete next.injection.retrieval;
         delete next.injection.vector;
-        next.retrieval={enabled:retrievalEnabled.input.checked,modelLookup:lookupAvailability()==='ready'?modelLookup.input.checked:api.settings().retrieval?.modelLookup===true,
-          maxQueries:settingNumber(lookupQueries.input,'单次最多查询项数',ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max),
-          maxCalls:settingNumber(lookupCalls.input,'每条回复最多调用次数',ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max),
-          maxHits:retrievalEnabled.input.checked||String(recallCount.input.value)!==String(cfg.retrieval.maxHits)
-            ?settingNumber(recallCount.input,'最多参考记忆',1,10):cfg.retrieval.maxHits,
-          maxSources:retrievalEnabled.input.checked||String(sourceCount.input.value)!==String(cfg.retrieval.maxSources)
-            ?settingNumber(sourceCount.input,'最多补充原文',0,5):cfg.retrieval.maxSources};
-        next.vector.enabled=vector.input.checked;
+        const lookupReady=lookupAvailability()==='ready',savedLookupLimits=archiveLookupLimits(cfg.retrieval);
+        const lookupEnabled=lookupReady?modelLookup.input.checked:api.settings().retrieval?.modelLookup===true;
+        const historyEnabled=retrievalEnabled.input.checked,vectorEnabled=vector.input.checked;
+        next.retrieval={enabled:historyEnabled,modelLookup:lookupEnabled,
+          maxQueries:readEnabled(lookupReady&&lookupEnabled,lookupQueries,'单次最多查询项数',
+            ARCHIVE_LOOKUP_LIMITS.maxQueries.min,ARCHIVE_LOOKUP_LIMITS.maxQueries.max,savedLookupLimits.maxQueries),
+          maxCalls:readEnabled(lookupReady&&lookupEnabled,lookupCalls,'每条回复最多调用次数',
+            ARCHIVE_LOOKUP_LIMITS.maxCalls.min,ARCHIVE_LOOKUP_LIMITS.maxCalls.max,savedLookupLimits.maxCalls),
+          maxHits:readEnabled(historyEnabled,recallCount,'最多参考记忆',1,10,cfg.retrieval.maxHits??5),
+          maxSources:readEnabled(historyEnabled,sourceCount,'最多补充原文',0,5,cfg.retrieval.maxSources??3)};
+        next.vector.enabled=vectorEnabled;
         next.vector.url=vectorUrl.input.value.trim();
         next.vector.key=vectorKey.input.value.trim();
         next.vector.model=vectorModel.input.value.trim();
-        next.vector.topK=settingNumber(topK.input,'召回数量 Top-K',1,10);
-        next.vector.threshold=settingNumber(threshold.input,'相似度阈值',0,1,{integer:false});
+        next.vector.topK=readEnabled(vectorEnabled,topK,'召回数量 Top-K',1,10,cfg.vector.topK);
+        next.vector.threshold=readEnabled(vectorEnabled,threshold,'相似度阈值',0,1,cfg.vector.threshold,{integer:false});
         next.vector.rerankEnabled=rerank.input.checked;
         next.vector.rerankModel=rerankModel.input.value.trim()||'BAAI/bge-reranker-v2-m3';
-        next.vector.rerankCandidates=settingNumber(rerankCount.input,'重排候选数',2,30);
+        next.vector.rerankCandidates=readEnabled(vectorEnabled&&next.vector.rerankEnabled,
+          rerankCount,'重排候选数',2,30,cfg.vector.rerankCandidates??15);
         next.prompts.summaryFull=promptEditors.get('summaryFull').value.trim();
         next.prompts.summary='';
         next.prompts.chapter=promptEditors.get('chapter').value.trim();
@@ -1675,6 +1704,10 @@ export function mountUI(api){
         }
         delete next.api.secretId;delete next.vector.source;
         api.saveSettings(next);
+        // Only replace invalid hidden drafts after every validation and the save succeed.
+        for(const [input,value] of fallbackEdits){
+          input.value=String(value);input.setAttribute('aria-invalid','false');
+        }
         syncArchiveLookupStatus();
         cfg=next;settingsDraft=null;settingsBaseline=settingsFormSnapshot(box);
         if(next.api.mode==='custom')extraBaseline=extraEditor.snapshot();

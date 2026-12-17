@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeHeaders,normalizeChannelUrl,makeBody,extractJSONObject,ApiFault,buildSummaryMessages} from '../api.js';
+import {normalizeHeaders,normalizeChannelUrl,makeBody,parseL0Response,ApiFault,buildSummaryMessages} from '../api.js';
 import {defaultSettings,freshMemory,summaryTimeoutSeconds,normalizeDelta,commitLeaf,deriveState,messageFingerprint} from '../core.js';
 test('custom headers and body parameters pass through ST Custom route',()=>{
  const api={...defaultSettings().api,mode:'custom',url:'https://example.invalid/v1',key:'synthetic-test-only',model:'sample',
@@ -25,10 +25,10 @@ test('invalid headers and URL credentials are rejected',()=>{
  assert.throws(()=>normalizeChannelUrl('https://person:pass@some.invalid/v1'),ApiFault);
  assert.throws(()=>normalizeChannelUrl('javascript:alert(1)'),ApiFault);
 });
-test('extract JSON from wrapped response',()=>{
+test('production L0 parser accepts wrapped JSON and rejects missing JSON',()=>{
  const fenced=String.fromCharCode(96).repeat(3);
- assert.deepEqual(extractJSONObject('<thinking>checked</thinking>\n'+fenced+'json\n{"summary":"抵达小镇"}\n'+fenced),{summary:'抵达小镇'});
- assert.throws(()=>extractJSONObject('no json'),ApiFault);
+ assert.deepEqual(parseL0Response('<thinking>checked</thinking>\n'+fenced+'json\n{"summary":"抵达小镇"}\n'+fenced,defaultSettings()).summary,'抵达小镇');
+ assert.throws(()=>parseL0Response('no json',defaultSettings()),ApiFault);
 });
 test('summary payload is small, tool-free, independent from RP preset',()=>{
  const c=[{is_user:true,mes:'打开门'},{is_user:false,mes:'打开门后发现地图'}];

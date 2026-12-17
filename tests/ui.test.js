@@ -549,6 +549,23 @@ test('items provide an undoable merge selector, without changing scenes or chara
  }finally{globalThis.window=oldWindow;}
 }));
 
+test('same-name merge options have source labels and a paused alias is not listed as active',()=>withUI(body=>{
+ const chat=[{mes:'船票由小林持有。'},{mes:'另一张同名船票由小陈持有。'}];
+ let memory=freshMemory();
+ for(const [i,owner] of ['小林','小陈'].entries())memory=commitLeaf(memory,i,messageFingerprint(chat[i]),normalizeDelta({
+  summary:chat[i].mes,items:[{op:'add',name:'船票',owner,evidence:chat[i].mes}]
+ },chat[i].mes));
+ memory.entityAliases={items:{旧称:{name:'旧称',to:'船票',targetId:'items:0:00000000'}}};
+ const ctx={chat,getCurrentChatId:()=> 'alias-label-ui'};
+ const view=mountUI({context:()=>ctx,memory:()=>memory,settings:defaultSettings,queue:{busy:false,enqueueMissing(){}}});
+ view.open();const dialog=body.children[0].shadow.children[1];
+ find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='物品')).fire('click');
+ const selector=find(dialog,x=>x.tag==='select'&&x.attrs['aria-label']==='待合并的实体');
+ assert.ok(walk(selector).some(x=>x.textContent==='船票（#0 · 小林）'));
+ assert.ok(walk(selector).some(x=>x.textContent==='船票（#1 · 小陈）'));
+ assert.ok(walk(dialog).some(x=>x.textContent==='旧称 → 船票（当前分支未生效）'));
+}));
+
 test('entity cards offer explicit merge and undo instead of fuzzy automatic grouping',()=>withUI(body=>{
  const oldWindow=globalThis.window;let allow=false;
  globalThis.window={confirm:()=>allow};

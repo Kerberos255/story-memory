@@ -3,17 +3,20 @@
 export async function recallWithDeadline(run,timeoutMs=2500){
   const controller=new AbortController();
   const delay=Number.isFinite(timeoutMs)&&timeoutMs>=0?timeoutMs:2500;
-  let timer=null;
+  let timer=null,fallback=[];
+  const keepFallback=rows=>{
+    if(!controller.signal.aborted&&Array.isArray(rows))fallback=rows;
+  };
   try{
     const result=await Promise.race([
-      Promise.resolve().then(()=>run(controller.signal)),
+      Promise.resolve().then(()=>run(controller.signal,keepFallback)),
       new Promise(resolve=>{
-        timer=setTimeout(()=>{controller.abort();resolve([]);},delay);
+        timer=setTimeout(()=>{controller.abort();resolve(fallback);},delay);
       })
     ]);
-    return Array.isArray(result)?result:[];
+    return Array.isArray(result)?result:fallback;
   }catch{
-    return [];
+    return fallback;
   }finally{
     if(timer!==null)clearTimeout(timer);
     controller.abort();
