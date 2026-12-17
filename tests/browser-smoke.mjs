@@ -94,6 +94,52 @@ function checkTabsAndPreview(){
     footer:Boolean(modal?.querySelector('.sm-record-modal-footer')),
     reader:Boolean(modal?.querySelector('[aria-label="发送预览内容"]'))};
 }
+function checkDisabledSettingsValidation(){
+  const root=browserRoot(),cfg=window.smHarness.config;
+  const input=(label)=>[...root.querySelectorAll('.sm-field')].find(el=>
+    el.querySelector('.sm-field-label')?.textContent===label)?.querySelector('input');
+  const toggle=(label)=>[...root.querySelectorAll('.sm-switch-row')].find(el=>
+    el.textContent.includes(label))?.querySelector('input');
+  const save=()=>[...root.querySelectorAll('button')].find(x=>x.textContent==='保存设置').click();
+  const value=(control,next)=>{
+    if(!control)throw Error('settings control missing: '+next);
+    control.value=String(next);control.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  navigate('摘要');
+  cfg.vector.key='synthetic-vector-browser-fixture';
+  cfg.api.mode='custom';cfg.api.key='synthetic-summary-browser-fixture';
+  navigate('设置');
+  const budget=input('记忆长度上限（约 Tokens）'),topK=input('召回数量 Top-K');
+  const vector=toggle('启用语义检索'),history=toggle('启用历史检索');
+  const hits=input('最多参考记忆'),temperature=input('温度'),wait=input('等待时间（秒）');
+  const savedWait=Number(wait.value);
+  const mode=root.querySelector('#sm-summary-api-mode');
+  const setMode=next=>{value(mode,next);mode.dispatchEvent(new Event('change',{bubbles:true}));};
+  vector.click();value(topK,99);value(budget,12345);save();
+  const enabledRejected=cfg.injection.budget!==12345&&topK.getAttribute('aria-invalid')==='true';
+  vector.click();
+  value(hits,11);history.click();
+  value(temperature,9);value(wait,0);setMode('main');
+  value(budget,99);save();
+  const failedSaveKeepsDraft=temperature.value==='9'&&topK.value==='99'&&
+    hits.value==='11'&&wait.value==='0'&&cfg.injection.budget!==99;
+  value(budget,12345);save();
+  const disabledSaved=cfg.injection.budget===12345&&!cfg.vector.enabled&&
+    !cfg.retrieval.enabled&&cfg.api.mode==='main';
+  const fallbacks=cfg.vector.topK===5&&cfg.retrieval.maxHits===5&&cfg.api.temperature===0&&
+    topK.value==='5'&&hits.value==='5'&&temperature.value==='0'&&topK.getAttribute('aria-invalid')==='false';
+  const waitReset=Number(wait.value)===savedWait&&cfg.api.timeoutSeconds===savedWait;
+  const untouchedKeys=cfg.vector.key==='synthetic-vector-browser-fixture'&&
+    cfg.api.key==='synthetic-summary-browser-fixture';
+  vector.click();history.click();setMode('custom');save();
+  const reenableSaved=cfg.vector.enabled&&cfg.retrieval.enabled&&cfg.api.mode==='custom';
+  value(input('Embedding API 密钥'),'');value(input('API 密钥'),'');
+  vector.click();setMode('main');save();
+  const clearedKeys=cfg.vector.key===''&&cfg.api.key==='';
+  setMode('custom');value(wait,savedWait+17);setMode('main');save();
+  const validWaitSaved=cfg.api.timeoutSeconds===savedWait+17&&Number(wait.value)===savedWait+17;
+  return {enabledRejected,failedSaveKeepsDraft,disabledSaved,fallbacks,untouchedKeys,reenableSaved,clearedKeys,waitReset,validWaitSaved};
+}
 function closePreviewAndToggleTheme(){
   const root=browserRoot();
   root.querySelector('.sm-record-modal-close')?.click();
@@ -173,6 +219,9 @@ try{
   await sleep(160);await capture('desktop-dark-preview');
   assert.equal(await evalFn(closePreviewAndToggleTheme),'light');
   await capture('desktop-light-settings');
+  const disabledSettings=await evalFn(checkDisabledSettingsValidation);
+  assert.deepEqual(disabledSettings,{enabledRejected:true,failedSaveKeepsDraft:true,disabledSaved:true,
+    fallbacks:true,untouchedKeys:true,reenableSaved:true,clearedKeys:true,waitReset:true,validWaitSaved:true});
   const role=await evalFn(openRole);
   assert.equal(role.open,true);assert.equal(role.theme,'light');
   await capture('desktop-light-character');
@@ -186,7 +235,7 @@ try{
   assert.equal(narrow.footerWithin,true);
   assert.equal(narrow.horizontalOverflow,false);
   await capture('small-dark-preview');
-  console.log(JSON.stringify({passed:true,checks,narrow,screenshots}));
+  console.log(JSON.stringify({passed:true,checks,disabledSettings,narrow,screenshots}));
 }finally{
   ws?.close();browser.kill();
   await new Promise(resolve=>server.close(resolve));

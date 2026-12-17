@@ -104,7 +104,7 @@ async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent,bud
     memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1,budget);
   if(!isCurrent())return false;
   if(peekMemory(ctx).revision!==memory.revision)throw Error('记忆在生成前发生变化');
-  if(staleHiddenIndices(memory,ctx.chat,usage.coveredFloors).length){
+  if(staleHiddenIndices(memory,ctx.chat,usage.coveredFloors,cfg).length){
     // ST already filtered its live message array before interceptors. Don't
     // reinsert raw text and bypass formatter/regex; safely abort this rare race.
     abort?.(true);
@@ -283,13 +283,15 @@ async function generateInterceptor(_chat,_contextSize,_abort,type){
     let vectors=[];
     if(!skipsRecall(type)&&cfg.vector.enabled&&query.trim()){
       // A slow embedding/rerank API must not stall the next story response.
-      // Keyword retrieval remains available when semantic recall times out.
-      vectors=await recallWithDeadline(signal=>recall(ctx,memory,cfg,query,signal));
+      // Keep cosine hits if the optional rerank stalls; keywords otherwise continue.
+      vectors=await recallWithDeadline((signal,keepFallback)=>recall(ctx,memory,cfg,query,signal,keepFallback));
     }
     if(!isCurrent())return;
     const current=getContext();
     if(latestUser&&!current?.chat?.includes(latestUser))return;
     const activeMemory=current?.chatMetadata?.[META_KEY]===memory?memory:peekMemory(current);
+    // An async recall can finish after a correction, deletion, or archival change.
+    if(activeMemory.revision!==memory.revision)vectors=[];
     let history=[];
     if(!skipsRecall(type)&&cfg.retrieval?.enabled!==false){
       try{

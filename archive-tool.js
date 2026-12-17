@@ -7,7 +7,15 @@ const archiveTurnPrompt='story_memory_archive_turn_v1';
 const archiveTurnText='本轮只有实际收到查剧情档案的结果，才可说查过。玩家明确请用工具查档时请调用；普通续写保持按需，不把上轮查空当作本轮结论。';
 const kinds={characters:'人物',items:'物品',scenes:'场景',plans:'计划'};
 const flags={characters:'characters',items:'inventory',scenes:'scenes',plans:'plans'};
-const fields={characters:[['presence','在场记录'],['relationship','最近确认关系']],items:[['owner','最近确认持有者'],['location','最近确认位置'],['quantity','最近确认数量'],['status','最近确认状态']],scenes:[['location','最近确认位置'],['status','最近确认状态'],['description','地点描述']],plans:[['status','最近确认状态'],['time','记录的计划时间']]};
+const fields={
+  characters:[['description','人物描述'],['location','最近确认位置'],['status','最近确认状态'],
+    ['presence','在场记录'],['relationship','最近确认关系']],
+  items:[['description','物品描述'],['owner','最近确认持有者'],['location','最近确认位置'],
+    ['quantity','最近确认数量'],['status','最近确认状态']],
+  scenes:[['location','最近确认位置'],['status','最近确认状态'],['description','地点描述']],
+  plans:[['description','计划描述'],['status','最近确认状态'],['time','记录的计划时间'],
+    ['location','记录的计划地点']],
+};
 const clip=(s,n)=>[...String(s??'')].slice(0,n).join('');
 const validKind=kind=>typeof kind==='string'&&(kind==='all'||Object.hasOwn(kinds,kind));
 const receiptGuidance='仅为历史档案或摘要；较新的正文优先，不要把记录当作角色亲眼所知。查空、候选或失败不等于事件不存在；按现有剧情继续，不在正文转述插件查档过程。';
@@ -18,17 +26,34 @@ export function lookupArchive(memory,chat,settings,{name,kind='all'}={}){
 function lookupArchiveState(memory,state,settings,{name,kind='all'}={},getLocation){
   const key=typeof name==='string'&&name.length<=160&&[...name].length<=80?entityNameKey(name):'';
   if(!key||!validKind(kind))return {结果:'请输入准确的名称或别名，可指定类别。'};
-  const matches=[],conflicts=[];
+  const matches=[],conflictFloors=[];
   for(const type of Object.keys(kinds)){
     if((kind!=='all'&&type!==kind)||settings.injection?.[flags[type]]===false)continue;
-    if(state.ambiguities?.[type]?.some(row=>entityNameKey(row.name)===key))
-      conflicts.push(kinds[type]);
+    for(const row of state.ambiguities?.[type]||[]){
+      if(entityNameKey(row.name)===key)conflictFloors.push({类别:kinds[type],来源楼层:row.sourceIndex});
+    }
     for(const entity of state[type]||[]){
       if(entity.manual)continue;
       if([entity.name,...(entity.aliases||[])].some(s=>entityNameKey(s)===key))matches.push({type,entity});
     }
   }
-  if(conflicts.length)return {结果:'该名称存在尚未解决的身份冲突，不能确认是哪一个档案。请用可区分的准确名称；不要猜测。',冲突类别:conflicts};
+  const describeMatches=()=>matches.slice(0,3).map(({type,entity})=>{
+    const summary={类别:kinds[type],名称:clip(entity.name,80),来源楼层:entity.history?.[0]?.floor??entity.sourceIndex};
+    for(const [field,label] of [['owner','持有记录'],['location','地点记录']]){
+      if(activeEntityCorrection(memory,type,entity,field)){
+        if(entity[field])summary[label]={值:clip(entity[field],60),来源:'人工纠错'};
+        continue;
+      }
+      const row=entity.fieldVersions?.[field]?.at(-1);
+      if(row?.evidenceStatus==='verified'&&row.validToFloor===null&&!entity.unverifiedFields?.includes(field)&&row.value)
+        summary[label]={值:clip(row.value,60),来源楼层:row.validFromFloor};
+    }
+    return summary;
+  });
+  if(conflictFloors.length)return {
+    结果:'此名称有尚未解决的身份冲突。以下仅为区分来源的线索，不是确定的档案详情。',
+    冲突类别:[...new Set(conflictFloors.map(row=>row.类别))],冲突楼层:conflictFloors.slice(-3),候选:describeMatches()
+  };
   if(!matches.length){
     // Suggestions only: a qualifier in the canonical name is not evidence that
     // the queried object is the same one, even if this is the sole suggestion.
@@ -45,7 +70,7 @@ function lookupArchiveState(memory,state,settings,{name,kind='all'}={},getLocati
     }
     return {结果:'未在当前聊天的有效档案中找到；不要据此断言事实。'};
   }
-  if(matches.length>1)return {结果:'有多个匹配，请指定类别或准确名称。',候选:matches.slice(0,3).map(({type,entity})=>({类别:kinds[type],名称:clip(entity.name,80)}))};
+  if(matches.length>1)return {结果:'有多个匹配，请按类别、来源楼层或正文线索区分。',候选:describeMatches()};
   const latest=getLocation(state),{type,entity}=matches[0],out={类别:kinds[type],名称:clip(entity.name,80)};
   for(const [field,label] of fields[type]){
     const ver=entity.fieldVersions?.[field]?.at(-1);

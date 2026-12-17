@@ -4,8 +4,9 @@ import {META_KEY,leafValid,validChapters,floorUserMessages,deriveState,entityRem
 
 const snapshots=new Map(),MAX_SCOPES=2;
 const STOP=new Set(['继续','然后','接着','好的','好吧','嗯','哦','啊','再说','开始','下一步','现在','怎么','什么','那个','这个','这里','那里','就是','还是','我们','你们','他们','她们','一个','一下','已经','可以','没有','是否','时候','如果','因为','所以','知道','觉得','一点']);
+const folded=text=>String(text||'').normalize('NFKC').toLowerCase();
 const ngram=(text)=>{
-  const result=new Set(),chunks=String(text||'').normalize('NFKC').toLowerCase()
+  const result=new Set(),chunks=folded(text)
     .match(/[\p{Script=Han}]{2,}|[a-z0-9_]{2,}/gu)||[];
   for(const chunk of chunks.slice(0,1000)){
     if(STOP.has(chunk))continue;
@@ -217,22 +218,29 @@ function childFloor(key,memory,idx,terms,limit=3){
     }
     const chapter=chapters.get(id);
     if(!chapter)continue;
-    const children=[...(chapter.children||[])].sort((a,b)=>{
-      const A=idx.docs.get(a),B=idx.docs.get(b);
-      const score=x=>x?terms.reduce((n,t)=>n+(x.searchText.toLowerCase().includes(t)?1:0),0):0;
-      return score(B)-score(A);
-    });
-    queue.unshift(...children);
+    const children=(chapter.children||[]).map(id=>{
+      const text=folded(idx.docs.get(id)?.searchText);
+      return {id,score:terms.reduce((n,t)=>n+(text.includes(t)?1:0),0)};
+    }).sort((a,b)=>b.score-a.score);
+    queue.unshift(...children.map(child=>child.id));
   }
   return picked.slice(0,Math.max(3,limit*7));
 }
-function excerpt(text,terms,maxChars){
-  const source=String(text||'').trim();
-  if(!source)return '';
-  const lower=source.toLowerCase();
-  const found=terms.map(term=>lower.indexOf(term)).filter(i=>i>=0);
-  if(!found.length)return '';
-  const point=Math.min(...found),start=Math.max(0,point-100),end=Math.min(source.length,start+maxChars);
+let evidenceSegmenter;
+function excerpt(source,searchable,point,maxChars){
+  let originalAt=point;
+  if(source.normalize('NFKC')!==source||searchable.length!==source.length){
+    // NFKC/case folding can expand one grapheme or contract several code
+    // units; use normalized positions for matching, but quote original text.
+    evidenceSegmenter??=new Intl.Segmenter();
+    let offset=0;
+    for(const {segment,index} of evidenceSegmenter.segment(source)){
+      originalAt=index;
+      offset+=folded(segment).length;
+      if(offset>point)break;
+    }
+  }
+  const start=Math.max(0,originalAt-100),end=Math.min(source.length,start+maxChars);
   return (start?'…':'')+source.slice(start,end)+(end<source.length?'…':'');
 }
 /** Lookup a small number of original messages, requiring a verified source and relevant wording. */
@@ -249,7 +257,7 @@ function traceSource(snapshot,memory,hit,terms,maxFloors){
   // whose text matches the query, not only the most recent 48 updates.
   const sources=doc?.kind==='entity'?[...(doc.sourceFloors||[])]
     .map(index=>{
-      const text=idx.docs.get('floor:'+index)?.searchText?.toLowerCase()||'';
+      const text=folded(idx.docs.get('floor:'+index)?.searchText);
       return {index,match:terms.reduce((n,t)=>n+(text.includes(t)?1:0),0)};
     }).sort((a,b)=>b.match-a.match||b.index-a.index).slice(0,48).map(x=>x.index):
     doc?.kind==='manual'?[]:childFloor(hit.key,memory,idx,terms,maxFloors);
@@ -260,13 +268,14 @@ function traceSource(snapshot,memory,hit,terms,maxFloors){
     if(!msg||typeof msg.mes!=='string')continue;
     const user=floorUserMessages(chat,i).map(m=>String(m.mes||'')).join('\n');
     const full=(user?'用户：'+user+'\n':'')+'剧情：'+msg.mes;
-    const amount=terms.reduce((score,t)=>score+(full.toLowerCase().includes(t)?1:0),0);
-    if(!amount)continue;
-    const text=excerpt(full,terms,480);
-    if(text)matches.push({index:i,text,score:amount});
+    const source=full.trim(),searchable=folded(source);
+    const found=terms.map(term=>searchable.indexOf(term)).filter(i=>i>=0);
+    if(found.length)matches.push({index:i,source,searchable,point:Math.min(...found),
+      score:found.length});
   }
   return matches.sort((a,b)=>b.score-a.score||b.index-a.index)
-    .slice(0,Math.max(1,Math.min(5,maxFloors)));
+    .slice(0,Math.max(1,Math.min(5,maxFloors)))
+    .map(({index,source,searchable,point,score})=>({index,text:excerpt(source,searchable,point,480),score}));
 }
 export function historyEvidence(ctx,memory,hits,query,maxSources=3){
   const terms=searchTerms(query);

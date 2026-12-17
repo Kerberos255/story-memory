@@ -764,7 +764,7 @@ test('repeated raw deletions keep surviving explicit links, alias targets and lo
     assert.deepEqual(key.lockedFields,['location']);
     assert.deepEqual(key.fieldVersions.location.at(-1),{
       value:'墙边',validFromFloor:4-removed,validToFloor:null,evidence:'',evidenceStatus:'missing'});
-    assert.equal(rebound.entityAliases.items['旧钥匙'].targetId,id);
+    assert.equal(rebound.entityAliases.items[alias.replace(':3:',':'+(3-removed)+':')].targetId,id);
     assert.equal(rebound.entityCorrections.items[id].sources.location,4-removed);
     assert.equal(rebound.leaves[4-removed].delta.items[0].entity_id,id);
     assert.equal(deriveState(unmergeEntity(rebound,'items','旧钥匙'),currentChat).items.length,2);
@@ -797,13 +797,16 @@ test('deleted entity origin cannot transfer a lock, alias or explicit reaction t
   assert.equal(moved.leaves[2].summary,'提及旧钥匙','only the orphaned entity reference is dropped');
 });
 
-test('deleting correction evidence preserves manual values but not against later unlocked facts',()=>{
+test('legacy unbound correction keeps historical delete behavior without overriding newer unlocked facts',()=>{
   const chat=['拿到木钥匙','放木钥匙上桌','再把钥匙收到包里'].map(mes=>({is_user:false,mes}));
   const put=(m,i,rows)=>commitLeaf(m,i,messageFingerprint(chat[i]),event(chat[i].mes,rows),userFingerprint(chat,i));
   let memory=put(freshMemory(),0,[{op:'add',name:'木钥匙',location:'手中',owner:'旅人'}]);
   const id=deriveState(memory,chat).items[0].entity_id;
   memory=put(memory,1,[{op:'update',name:'木钥匙',entity_id:id,location:'桌上',owner:'队友'}]);
   memory=correctEntity(memory,chat,'items',id,{location:'窗台',owner:'同伴'},{location:true});
+  // This saved correction predates source bindings; new bound fields are tested separately.
+  delete memory.entityCorrections.items[id].binding;
+  delete memory.entityCorrections.items[id].sourceBindings;
   const moved=rebaseDeletedMessages(memory,chat,[chat[0]]);
   assert.deepEqual(moved.entityCorrections.items[id].sources,{location:0,owner:0});
   const [kept]=deriveState(moved,[chat[0]]).items;

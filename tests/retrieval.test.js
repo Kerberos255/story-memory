@@ -156,3 +156,18 @@ test('a generation uses one validation sweep and fresh edits invalidate summary 
   ctx.chatMetadata={[META_KEY]:freshMemory()};
   assert.deepEqual(recallHistory(ctx,ctx.chatMetadata[META_KEY],'戒指',[],5,3),[]);
 });
+
+test('source excerpts keep Unicode, score ordering and recent-first ties when clipping only the winners',()=>{
+  const chat=['验签 ＡＢＣ','验签','验签 ＡＢＣ'].map((suffix,i)=>({mes:'👩‍🌾，'.repeat(150)+suffix+'。 '+i}));
+  let memory=freshMemory();
+  for(let i=0;i<chat.length;i++){
+    const msg=chat[i];
+    memory=commitLeaf(memory,i,messageFingerprint(msg),normalizeDelta({summary:'验签记录 ABC',
+      items:[{op:i?'update':'add',name:'通行证',status:'归档'+i,evidence:msg.mes.slice(-12)}]},msg.mes),userFingerprint(chat,i),true);
+  }
+  const ctx={chat},key=[...searchIndex(ctx,memory).docs.keys()].find(k=>k.startsWith('entity:'));
+  const query='验签 ABC',all=sourceEvidence(ctx,memory,{key},query,3);
+  assert.deepEqual(all.map(r=>r.index),[2,0,1]);
+  assert.deepEqual(sourceEvidence(ctx,memory,{key},query,1),all.slice(0,1));
+  assert.ok(all[0].text.endsWith('验签 ＡＢＣ。 2'));
+});
