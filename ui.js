@@ -1,6 +1,6 @@
 import {knowledgePreviewRoles,knowledgePreviewRows} from './knowledge-preview.js';
 import {chatScopeKey} from './chat-scope.js';
-import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,archiveCollisionLookup,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
+import {ARCHIVE_LOOKUP_LIMITS,archiveLookupLimits,archiveBudgetShare,DEFAULT_SUMMARY_DELAY,defaultSettings,summaryTimeoutSeconds,SUMMARY_TIMEOUT_DEFAULT,entityNameKey,formatStoryTime,leadingStoryTime,messageFingerprint,userFingerprint,floorUserMessages,deriveState,archiveCollisionLookup,storyLocationState,injectionText,injectionTextWithinBudget,validChapters} from './core.js';
 import {createPendingPanel,pendingGroups} from './pending-ui.js';
 import {characterCount,countTokens} from './text-stats.js';
 import {DEFAULT_SUMMARY_PROMPT,DEFAULT_CHAPTER_PROMPT,DEFAULT_RESUMMARY2_PROMPT,DEFAULT_OVERVIEW_PROMPT,effectiveSummaryPrompt,composeL0Prompt,parseHeaderLines} from './api.js';
@@ -1451,10 +1451,30 @@ export function mountUI(api){
     const budget=field('记忆长度上限（约 Tokens）',cfg.injection.budget,'number',
       '默认 16,000 Tokens，只限制每轮发送的剧情记忆。');
     budget.input.min='400';budget.input.max='18000';budget.input.step='1';
+    const shareLabel='档案预算占比';
+    const share=field(shareLabel+'（%）',archiveBudgetShare(cfg.injection),'number','优先发送相关档案。');
+    share.input.min='0';share.input.max='100';share.input.step='1';
+    const archiveEnabled=()=>flags.some(([,row])=>row.input.checked);
+    const updateShare=()=>{
+      const active=archiveEnabled(),raw=String(share.input.value).trim(),percent=Number(raw);
+      const total=Number(budget.input.value);
+      share.input.disabled=!active;
+      share.wrapper.classList.toggle('is-disabled',!active);
+      share.wrapper.children[2].textContent=!active?'开启任一档案类别后可配置。':
+        !raw||!Number.isSafeInteger(percent)||percent<0||percent>100?'输入 0 到 100 的整数。':
+        percent===0?'不额外预留空间，档案仍可发送。':
+        (Number.isSafeInteger(total)&&total>=400&&total<=18000
+          ?'约 '+Math.floor(total*percent/100).toLocaleString('zh-CN')+' Tokens 优先给相关档案，余量留给剧情。'
+          :'优先给相关档案，余量留给剧情。');
+    };
+    for(const input of [budget.input,share.input])input.addEventListener('input',updateShare);
+    for(const [,row] of flags)row.input.addEventListener('change',updateShare);
+    updateShare();
     const previewButton=button('预览发送内容',()=>{
-      let budgetValue,recentValue;
+      let budgetValue,recentValue,shareValue;
       try{
         budgetValue=settingNumber(budget.input,'记忆长度上限',400,18000);
+        shareValue=archiveEnabled()?settingNumber(share.input,shareLabel,0,100):archiveBudgetShare(cfg.injection);
         recentValue=settingNumber(recent.input,'保留正文',0,50);
       }
       catch(e){showNotice(e.message);return;}
@@ -1463,13 +1483,14 @@ export function mountUI(api){
       previewCfg.summary.keepRecent=recentValue;
       for(const [key,value] of flags)previewCfg.injection[key]=value.input.checked;
       previewCfg.injection.budget=budgetValue;
+      previewCfg.injection.archiveShare=shareValue;
       previewCfg.retrieval={...previewCfg.retrieval,enabled:retrievalEnabled.input.checked,
         maxHits:Math.max(1,Math.min(10,Number(recallCount.input.value)||5)),
         maxSources:Math.max(0,Math.min(5,Number(sourceCount.input.value)||0))};
       openInjectionPreview(previewButton,previewCfg);
     },'sm-btn');
     const injectionPanel=accordion('inject','记忆发送','设置发送类别、长度上限与预览',[
-      flagGroup,budget.wrapper,previewButton
+      flagGroup,grid(budget.wrapper,share.wrapper),previewButton
     ]);
 
     const retrievalEnabled=switchRow('启用历史检索',cfg.retrieval?.enabled!==false,
@@ -1668,6 +1689,7 @@ export function mountUI(api){
         next.extraction={...next.extraction};
         for(const [key,row] of extractionSwitches)next.extraction[key]=row.input.checked;
         next.injection.budget=settingNumber(budget.input,'记忆长度上限',400,18000);
+        next.injection.archiveShare=readEnabled(archiveEnabled(),share,shareLabel,0,100,archiveBudgetShare(cfg.injection));
         for(const [key,value] of flags)next.injection[key]=value.input.checked;
         delete next.injection.summary;
         delete next.injection.retrieval;
@@ -1886,13 +1908,14 @@ export function mountUI(api){
       item.append(value,label);metrics.append(item);label.textContent=caption;return {key,value};
     });
     const budget=el('p','sm-preview-counter');
+    const archiveNote=el('p','sm-help');
     const breakdown=el('details','sm-injection-breakdown');
     const breakdownTitle=el('span','','按类别查看');
     const breakdownHead=el('summary','sm-entity-history-heading');
     breakdownHead.append(breakdownTitle,svg('chevron'));
     const rows=el('div','sm-injection-breakdown-list');
     breakdown.append(breakdownHead,rows);
-    content.append(explanation,metricLabel,metrics,budget,breakdown,raw,characterKnowledgeDisclosure());
+    content.append(explanation,metricLabel,metrics,budget,archiveNote,breakdown,raw,characterKnowledgeDisclosure());
     let showSnapshot=false,simulated=result,previewEpoch=0,previewReady=false,previewFailed=false;
     const update=()=>{
       const epoch=++previewEpoch;
@@ -1917,6 +1940,12 @@ export function mountUI(api){
           report.budgetTokens.toLocaleString()+' Tokens · '+characterCount(value).toLocaleString()+' 字符':
         !showSnapshot&&previewFailed?'暂无法预览发送内容：未能计算长度。':
         '正在计算记忆长度…';
+      const archivePriority=report?.archivePriority;
+      archiveNote.hidden=disabled||report?.tokenLimitFailed||!archivePriority?.share;
+      if(!archiveNote.hidden){
+        const quota=Math.floor(report.budgetTokens*archivePriority.share/100).toLocaleString('zh-CN');
+        archiveNote.textContent='档案优先额度：约 '+quota+' Tokens · 优先选入 '+archivePriority.selected+' 条相关档案';
+      }
       if(!disabled&&report&&!report.tokenLimitFailed){
         if(report.budgetTokens<report.configuredBudgetTokens)
           budget.append(' ',el('span','sm-preview-counter-note','· 已为酒馆正文留空间'));

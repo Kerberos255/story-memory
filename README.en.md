@@ -39,6 +39,10 @@ History search is on by default. Story Memory picks relevant notes from the curr
 
 To send less, open **记忆发送** (Memory Sending), lower the length limit, or turn off specific record categories. The default cap is **16,000 tokens**, subject to the context room SillyTavern has available. Use the preview to check the effect of your changes.
 
+The model receives message summaries and recaps together, in source-message order. Recaps show their source message range and include story dates or times when those can be confirmed.
+
+**Archive Budget Share** defaults to **15%**. Recent summaries keep priority, then relevant characters, items, places, and plans get room. Any unused space goes back to summaries and history. Set it to **0%** to remove this reservation without turning off any record categories.
+
 ### Semantic search
 
 Suppose you mention “the promise by the clock tower” but the notes say “meet by the old clock.” To search by meaning, turn on **启用语义检索** (Semantic Search) under **设置 → 记忆检索** (Settings → Memory Retrieval), then open **向量模型配置** (Vector Model Settings) to enter your embedding service URL, key, and model. Semantic search and reranking start off. Local search stays available if the embedding service is slow or unavailable.

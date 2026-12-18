@@ -25,12 +25,18 @@ export function archiveLookupLimits(retrieval){
   }));
 }
 
+export const DEFAULT_ARCHIVE_BUDGET_SHARE=15;
+export function archiveBudgetShare(injection){
+  const value=injection?.archiveShare;
+  return Number.isSafeInteger(value)&&value>=0&&value<=100?value:DEFAULT_ARCHIVE_BUDGET_SHARE;
+}
+
 export function defaultSettings() {
   return {
     enabled: true, autoSummary: true, api: {name:'摘要 API',mode:'main',url:'',key:'',model:'',headers:{},exclude:[],include:{},maxTokens:null,thinkLevel:'auto',timeoutSeconds:SUMMARY_TIMEOUT_DEFAULT,temperature:0},
     summary: {keepRecent:3,autoHide:true,delayFloors:DEFAULT_SUMMARY_DELAY,leafBatchThreshold:12,leafKeepRecent:3,resummaryThreshold:6,higherResummaryThreshold:3,retry:1},
     extraction: {items:true,scenes:true,characters:true,plans:true},
-    injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000},
+    injection: {inventory:true,scenes:true,characters:true,plans:true,budget:16000,archiveShare:DEFAULT_ARCHIVE_BUDGET_SHARE},
     retrieval: {enabled:true,maxHits:5,maxSources:3,modelLookup:false,...archiveLookupLimits()},
     prompts: {summary:'',summaryFull:'',chapter:'',resummary2:'',overview:''},
     vector: {enabled:false,url:'https://api.siliconflow.cn/v1',key:'',model:'BAAI/bge-m3',topK:5,threshold:0.35,rerankEnabled:false,rerankModel:'BAAI/bge-reranker-v2-m3',rerankCandidates:15}
@@ -45,6 +51,7 @@ export function memorySettings(raw){
   for(const key of ['api','extraction','injection','vector','retrieval','prompts'])
     merged[key]={...base[key],...raw[key]};
   Object.assign(merged.retrieval,archiveLookupLimits(merged.retrieval));
+  merged.injection.archiveShare=archiveBudgetShare(merged.injection);
   merged.api.timeoutSeconds=summaryTimeoutSeconds(raw.api);
   delete merged.api.timeout;
   delete merged.injection.retrieval;
@@ -289,7 +296,10 @@ const cleanString=(value,limit=3000)=>typeof value==='string'?value.trim().slice
  * Ambiguous prose (such as "深夜") is kept unchanged.
  */
 export function formatStoryTime(value) {
-  const original=typeof value==='string'?value.trim().slice(0,100):'';
+  const original=cleanString(value,100);
+  return normalizedStoryTime(original)||original;
+}
+function normalizedStoryTime(original){
   if(!original)return '';
   const plain=original.replace(/[|｜\[\]]/g,' ').replace(/(?:星期|周)[一二三四五六日天]/g,' ')
     .replace(/\s+/g,' ').trim();
@@ -298,15 +308,15 @@ export function formatStoryTime(value) {
   if(date) {
     const y=Number(date[1]),m=Number(date[2]),d=Number(date[3]);
     const parsed=new Date(Date.UTC(y,m-1,d));
-    if(parsed.getUTCFullYear()!==y||parsed.getUTCMonth()!==m-1||parsed.getUTCDate()!==d)return original;
+    if(parsed.getUTCFullYear()!==y||parsed.getUTCMonth()!==m-1||parsed.getUTCDate()!==d)return '';
     prefix=[String(y),String(m).padStart(2,'0'),String(d).padStart(2,'0')].join('/');
     remainder=date[4]?.trim()||'';
   }
-  if(!remainder)return prefix||original;
+  if(!remainder)return prefix;
   const clock=remainder.match(/^(\d{1,2}):(\d{2})(?:\s*(?:-|~|～|–|—|至)\s*(\d{1,2}):(\d{2}))?$/);
-  if(!clock)return original;
+  if(!clock)return '';
   const h=Number(clock[1]),min=Number(clock[2]),h2=clock[3]===undefined?null:Number(clock[3]),min2=clock[4]===undefined?null:Number(clock[4]);
-  if(h>23||min>59||(h2!==null&&(h2>23||min2>59)))return original;
+  if(h>23||min>59||(h2!==null&&(h2>23||min2>59)))return '';
   const pad=n=>String(n).padStart(2,'0');
   const time=pad(h)+':'+pad(min)+(h2===null?'':'–'+pad(h2)+':'+pad(min2));
   return (prefix?prefix+' · ':'')+time;
@@ -1248,7 +1258,7 @@ export function storyLocationState(state,memory,chat){
   return {name:leaf?.location||'',confirmed:Boolean(leaf&&leaf.sourceIndex===latest&&unprocessed<=latest),unprocessed};
 }
 
-function rankedCurrentEntities(entries,kind,lastKnownLocation,personaName=''){
+function currentEntityImportance(kind,lastKnownLocation,personaName=''){
   const place=String(lastKnownLocation||'').replace(/\s+/g,'').trim();
   const normalize=x=>String(x||'').replace(/\s+/g,'').trim();
   const isCurrentScene=entity=>{
@@ -1270,8 +1280,15 @@ function rankedCurrentEntities(entries,kind,lastKnownLocation,personaName=''){
       /^(?:主角|玩家|主人公|我|用户|\{\{user\}\})(?:的(?:背包|行囊|物品栏))?$/.test(owner)||
       /^(?:主角|玩家|主人公|我|用户|\{\{user\}\})(?:的)?(?:背包|行囊|物品栏|身上|口袋|手中|腰间)$/.test(location);
   };
-  const importance=entity=>kind==='scenes'?Number(Boolean(isCurrentScene(entity))):
-    kind==='items'?Number(Boolean(isHeld(entity))):kind==='characters'?Number(entity.presence==='present'):0;
+  switch(kind){
+    case 'scenes':return isCurrentScene;
+    case 'items':return isHeld;
+    case 'characters':return entity=>entity.presence==='present';
+    default:return ()=>false;
+  }
+}
+
+function rankedCurrentEntities(entries,importance){
   const lastUpdate=entity=>Number.isSafeInteger(entity.sourceIndex)?entity.sourceIndex:-1;
   // Low priority first: injection selects from the end (high priority first).
   return [...entries].sort((a,b)=>importance(a)-importance(b)||
@@ -1332,12 +1349,15 @@ function recentEntityMatches(state,chat){
   return scores;
 }
 
+const leafSection='【剧情摘要】',chapterSection='【分层剧情记忆】';
+const sourceOrder=(a,b)=>a.start-b.start||a.end-b.end;
 export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],diagnostics=null,maxChars=null,personaName='') {
   const state=injectionState(memory,chat),cfg=settings.injection||{},sections=[];
-  const add=(title,entries)=>{if(entries.length)sections.push({title,entries});};
+  const share=archiveBudgetShare(cfg);
+  const add=(title,entries)=>{if(entries.length)sections.push({title,entries,selected:new Set()});};
   const note=text=>({text:String(text||'').trim(),identity:String(text||'').trim()});
   const entityLine=(entity,historical=false,kind='')=>{
-    if(entity.manual)return note(entity.name);
+    if(entity.manual)return {...note(entity.name),archiveKind:kind};
     // Keep each JSON record intact. Internal source/identity IDs are not RP facts.
     const {entity_id,aliases,sourceIndex,op,evidence,knowledge,history,fieldVersions,evidenceStatus,identityStatus,manualCorrection,correctionStale,lockedFields,lockConflicts,unverifiedFields,retiredAtFloor,...publicState}=entity;
     if(Array.isArray(knowledge)&&knowledge.length)
@@ -1351,6 +1371,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     }
     if(publicState.quantity===null)delete publicState.quantity;
     if(publicState.presence==='unknown')delete publicState.presence;
+    const hasDetail=Object.keys(publicState).some(key=>key!=='name'&&key!=='kind');
     if(historical){
       if(publicState.status!==undefined){
         publicState.记录时状态=publicState.status;
@@ -1369,8 +1390,14 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
       }
       publicState.状态待核对=true;
     }
-    const entry=note(JSON.stringify(publicState));
-    if(entity.entity_id)entry.entityKey='entity:'+kind+':'+entity.entity_id;
+    const entry={...note(JSON.stringify(publicState)),archiveKind:kind};
+    if(entity.entity_id){
+      entry.entityKey='entity:'+kind+':'+entity.entity_id;
+      if(share&&hasDetail){
+        entry.relevance=relevance(kind,entity,entry.entityKey);
+        entry.updated=entity.sourceIndex??-1;
+      }
+    }
     return entry;
   };
   const location=storyLocationState(state,memory,chat);
@@ -1380,11 +1407,27 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     ['plans','计划与伏笔',cfg.plans!==false,25],
     ['items','物品',cfg.inventory,45],
     ['scenes','场景',cfg.scenes,45],
-  ].filter(([, ,enabled])=>enabled).map(([kind,label,,limit])=>({
-    kind,label,limit,entries:rankedCurrentEntities((state[kind]||[]).filter(x=>
-      kind!=='plans'||x.manual||!isClosedPlanStatus(x.status)),kind,location.name,personaName)
-  }));
-  const scores=settings.retrieval?.enabled!==false?recentEntityMatches(state,chat):new Map();
+  ].filter(([, ,enabled])=>enabled).map(([kind,label,,limit])=>{
+    const importance=currentEntityImportance(kind,location.name,personaName);
+    return {kind,label,limit,importance,entries:rankedCurrentEntities((state[kind]||[]).filter(x=>
+      kind!=='plans'||x.manual||!isClosedPlanStatus(x.status)),importance)};
+  });
+  const allowedKinds=new Map(groups.map(x=>[x.kind,x.importance]));
+  const scores=groups.length&&(share||settings.retrieval?.enabled!==false)?recentEntityMatches(state,chat):new Map();
+  const recalledKeys=new Set(share?[
+    ...(settings.retrieval?.enabled!==false?historyHits:[]),...(settings.vector?.enabled?vectorHits:[])
+  ].map(hit=>hit.key):[]);
+  const latestArchiveFloors=new Set(state.timeline.slice(-3).map(leaf=>leaf.sourceIndex));
+  function relevance(kind,entity,key){
+    const mention=scores.get(entity.entity_id);
+    if(mention)return mention+3;
+    if(recalledKeys.has(key))return 3;
+    const current=allowedKinds.get(kind)?.(entity);
+    // An unrelated profile update is not a new sighting of a character.
+    const source=kind==='characters'?(entity.fieldVersions?.presence?.at(-1)?.validFromFloor??entity.sourceIndex):entity.sourceIndex;
+    return (kind==='plans'?latestArchiveFloors.has(source):
+      current&&(kind!=='characters'||latestArchiveFloors.has(source)))?1:0;
+  }
   const promoted=groups.flatMap(({kind,entries,limit})=>entries.slice(0,Math.max(0,entries.length-limit)).filter(x=>scores.has(x.entity_id))
     .map(entity=>({kind,entity,score:scores.get(entity.entity_id)})))
     .sort((a,b)=>b.score-a.score||(b.entity.sourceIndex??-1)-(a.entity.sourceIndex??-1)).slice(0,8);
@@ -1398,7 +1441,6 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
       add('【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',normal.filter(isStale).map(x=>encode(kind,x)));
     }else add('【'+label+'】',normal.map(x=>encode(kind,x)));
   }
-  const allowedKinds=new Set(groups.map(x=>x.kind));
   const currentEntities=new Map(groups.flatMap(({kind,entries})=>entries.filter(x=>x.entity_id)
     .map(x=>['entity:'+kind+':'+x.entity_id,{kind,entity:x}])));
   const recallLines=hits=>hits.flatMap(hit=>{
@@ -1410,17 +1452,24 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
       return record?[encode(record.kind,record.entity)]:[];
     }
     const kind=key.match(/^manual:(items|scenes|characters|plans):/)?.[1];
-    return !kind||allowedKinds.has(kind)?[note(hit.text)]:[];
+    return !kind||allowedKinds.has(kind)?[{...note(hit.text),archiveKind:kind}]:[];
   });
   if(settings.retrieval?.enabled!==false)add('【相关历史】',recallLines(historyHits));
   const chapters=validChapters(memory,chat);
-  const nested=new Set(chapters.filter(c=>c.level>1).flatMap(c=>c.children||[]));
-  const covered=new Set(chapters.flatMap(c=>c.children||[]));
+  const {spans,parented}=chapterSourceForest(chapters);
   const keepStart=recentAiStart(chat,Math.max(0,Number(settings.summary?.keepRecent??6)));
-  const visible=state.timeline.filter(leaf=>leaf.sourceIndex<keepStart&&!covered.has(leaf.id)).slice(-22);
-  add('【剧情摘要】',visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary,coverage:x.id})));
-  const roots=chapters.filter(c=>!nested.has(c.id)).slice(-12);
-  add('【分层剧情记忆】',roots.map(x=>({text:'[L'+x.level+'] '+x.summary,identity:x.summary,coverage:x.id})));
+  const visible=state.timeline.filter(leaf=>leaf.sourceIndex<keepStart&&!parented.has(leaf.id)).slice(-22);
+  add(leafSection,visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary,coverage:x.id,
+    start:x.sourceIndex,end:x.sourceIndex})));
+  // Rank by the sources, not the commit date: a rebuilt old chapter can be the newest write.
+  const roots=[...spans.values()].filter(row=>!parented.has(row.chapter.id))
+    .sort(sourceOrder).slice(-12);
+  add(chapterSection,roots.map(row=>{
+    const {chapter,start,end,level}=row, floors='#'+start+(end!==start?'–#'+end:'');
+    const time=chapterStoryTime(memory,spans,row);
+    return {text:'[L'+level+'｜'+floors+(time?'｜'+time:'')+'] '+chapter.summary,
+      identity:chapter.summary,coverage:chapter.id,start,end};
+  }));
   if(settings.vector?.enabled)add('【相关旧记忆】',recallLines(vectorHits));
   // This is a historical archive, not a turn in the live conversation.
   const archiveHeader='【历史剧情记忆｜非新发生的对话；若与后续实际剧情冲突，以较新的聊天记录为准】\n'+
@@ -1429,72 +1478,117 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   const capacity=maxChars===null?budget:Math.max(0,Math.min(budget,Math.floor(maxChars)));
   let remaining=capacity-archiveHeader.length;
   const result=[],seen=new Set(),sentEntities=new Set(),breakdown=[],coverage=[];
-  // Select entire entries by priority, newest updates first within entity groups;
-  // never slice JSON or prose in the middle. Keep chosen sections ordered.
-  // Story continuity must not be displaced by a large entity catalog or retrieval dump.
-  // Keep the existing per-section newest-first and full-entry budget semantics.
-  const priority=new Map([
-    ['【剧情摘要】',0],['【分层剧情记忆】',1],['【人工补充记忆】',2],
-    ['【计划与伏笔】',3],['【本轮提及的档案】',3.5],['【人物】',4],['【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】',5],
-    ['【相关历史】',6],['【物品】',7],['【场景】',8],['【相关旧记忆】',9]
-  ]);
-  const ordered=sections.sort((a,b)=>(priority.get(a.title)??99)-(priority.get(b.title)??99));
-  const reservations=new Map();
-  let reserved=false;
-  // Reserve room for one *complete* item and scene when the remaining
-  // budget makes it possible. High-priority narrative, plans and people have
-  // already been selected; this only constrains later history/other entities.
-  function reserveEntities(){
-    if(reserved)return;
-    reserved=true;
-    const maxEach=Math.min(1400,Math.floor(remaining*.35));
-    const maxCombined=Math.floor(remaining*.6);
-    let used=0;
+  const narrative=[],sentBlocks=new Set();
+  let narrativeIndex=-1,protectedDetails=0;
+  const priority=[
+    leafSection,chapterSection,'【人工补充记忆】','【计划与伏笔】','【本轮提及的档案】','【人物】',
+    '【历史计划（状态待核对，不代表当前待办；请以最新剧情为准）】','【相关历史】','【物品】','【场景】','【相关旧记忆】'
+  ];
+  const ordered=sections.sort((a,b)=>priority.indexOf(a.title)-priority.indexOf(b.title));
+  const byTitle=new Map(ordered.map(section=>[section.title,section]));
+  const storyTitle=title=>title===chapterSection?leafSection:title;
+  const duplicate=(item,text)=>seen.has(item.identity||text)||(item.entityKey&&sentEntities.has(item.entityKey));
+  // Section overheads are charged once regardless of the phase that selects the
+  // first row. Both story strata use the same final header.
+  function admit(section,item,room=remaining){
+    const text=item.text.trim(),header=storyTitle(section.title);
+    if(!text||duplicate(item,text))return 0;
+    const cost=text.length+(sentBlocks.has(header)?1:header.length+1+(sentBlocks.size?2:0));
+    if(cost>remaining||cost>room)return 0;
+    section.selected.add(item);sentBlocks.add(header);seen.add(item.identity||text);remaining-=cost;
+    if(item.entityKey)sentEntities.add(item.entityKey);
+    if(diagnostics&&item.coverage)coverage.push(item.coverage);
+    return cost;
+  }
+  function fill(section,{last=Infinity,keep=()=>true,leave=0}={}){
+    if(!section)return;
+    const {entries,selected}=section;
+    for(let i=entries.length-1;i>=Math.max(0,entries.length-last);i--){
+      const item=entries[i];
+      if(!selected.has(item)&&keep(item))admit(section,item,remaining-leave);
+    }
+  }
+  if(share>0){
+    // Always protect the newest three eligible L0s before opening any reserve.
+    fill(byTitle.get(leafSection),{last:3});
+    let room=Math.floor(capacity*share/100);
+    const candidates=new Map();
+    for(const section of ordered)for(const item of section.entries){
+      if(item.relevance&&!candidates.has(item.entityKey))candidates.set(item.entityKey,{section,item});
+    }
+    const ranked=[...candidates.values()].sort((a,b)=>b.item.relevance-a.item.relevance||b.item.updated-a.item.updated);
+    const kinds=new Set();
+    const protect=(candidate,limit=room)=>{
+      const {item,section}=candidate,cost=admit(section,item,limit);
+      if(!cost)return false;
+      room=Math.max(0,room-cost);protectedDetails++;kinds.add(item.archiveKind);
+      return true;
+    };
+    // A direct mention from the current turn comes before category balance.
+    for(const row of ranked)if(row.item.relevance===5)protect(row);
+    // A whole detail may exceed its allocation. Borrow for
+    // one relevant row only, once the newest summaries have already fitted.
+    if(!protectedDetails)ranked.some(row=>row.item.relevance===5&&protect(row,remaining));
+    for(const row of ranked)if(row.item.relevance===4)protect(row);
+    for(const row of ranked)if(!kinds.has(row.item.archiveKind))protect(row);
+    for(const row of ranked)protect(row);
+    if(!protectedDetails)ranked.some(row=>protect(row,remaining));
+
+    // No empty reservation is held. Historical prose uses the remaining space
+    // first; unprotected archive details and the name list can fill leftover room.
+    for(const title of [leafSection,chapterSection,'【人工补充记忆】','【相关历史】','【相关旧记忆】'])
+      fill(byTitle.get(title),{keep:item=>!item.archiveKind});
+    for(const {section,item} of ranked)admit(section,item);
+    for(const section of ordered)fill(section);
+  }else{
+    // 0% keeps the previous ordering, including its fallback for one item and
+    // one scene after narrative, plans and characters have been considered.
+    for(const section of ordered){
+      if(priority.indexOf(section.title)<priority.indexOf('【相关历史】'))fill(section);
+    }
+    const reservations=new Map();
+    const maxEach=Math.min(1400,Math.floor(remaining*.35)),maxCombined=Math.floor(remaining*.6);
+    let reserved=0;
     for(const title of ['【场景】','【物品】']){
-      const group=ordered.find(section=>section.title===title);
-      if(!group)continue;
-      const candidate=[...group.entries].reverse().find(item=>
+      const candidate=byTitle.get(title)?.entries.findLast(item=>
         item.text.trim()&&item.text.trim().length+title.length+4<=maxEach);
       if(!candidate)continue;
       const size=candidate.text.trim().length+title.length+4;
-      if(used+size<=maxCombined){
-        reservations.set(title,size);used+=size;
-      }
+      if(reserved+size<=maxCombined){reservations.set(title,size);reserved+=size;}
+    }
+    for(const section of ordered){
+      const rank=priority.indexOf(section.title);
+      if(rank<priority.indexOf('【相关历史】'))continue;
+      const leave=[...reservations].reduce((n,[name,size])=>n+(priority.indexOf(name)>rank?size:0),0);
+      fill(section,{leave});
     }
   }
-  for(const {title,entries} of ordered){
-    if(title==='【相关历史】'||title==='【物品】'||title==='【场景】')reserveEntities();
-    const protectedLater=[...reservations].reduce((n,[name,size])=>
-      n+((priority.get(name)??99)>(priority.get(title)??99)?size:0),0);
-    const extra=(result.length?2:0)+title.length+1;
-    if(remaining<=extra+protectedLater){
-      breakdown.push({title,selected:0,omitted:entries.length,
-        skippedBudget:entries.length,skippedDuplicate:0,skippedEmpty:0,chars:0,
-        skippedSamples:diagnostics?entries.slice(-5).map(item=>({reason:'容量不足',
-          preview:String(item.text||'').replace(/\s+/g,' ').slice(0,180)})):[]});
-      continue;
+
+  // Emit the existing section layout, not the selection order. L0 and chapters
+  // share one chronological stream, with separate preview diagnostics.
+  for(const {title,entries,selected} of ordered){
+    const story=storyTitle(title)===leafSection,continuation=story&&narrativeIndex>=0,chosen=[];
+    let skippedBudget=0,skippedDuplicate=0,skippedEmpty=0;
+    const skippedSamples=[];
+    for(const item of entries){
+      const text=item.text.trim();
+      if(selected.has(item)){chosen.push(text);if(story)narrative.push(item);continue;}
+      if(!diagnostics)continue;
+      let reason;
+      if(!text){skippedEmpty++;reason='空内容';}
+      else if(duplicate(item,text)){skippedDuplicate++;reason='重复';}
+      else{skippedBudget++;reason='容量不足';}
+      if(skippedSamples.length<5)skippedSamples.push({reason,preview:text.replace(/\s+/g,' ').slice(0,180)});
     }
-    let available=remaining-extra-protectedLater;
-    const chosen=[],skippedSamples=[];let skippedBudget=0,skippedDuplicate=0,skippedEmpty=0;
-    const recordSkipped=(reason,text)=>{
-      if(diagnostics&&skippedSamples.length<5)
-        skippedSamples.push({reason,preview:String(text||'').replace(/\s+/g,' ').slice(0,180)});
-    };
-    for(const item of entries.slice().reverse()){
-      const text=item.text.trim(),identity=item.identity||text;
-      if(!text){skippedEmpty++;recordSkipped('空内容','');continue;}
-      if(seen.has(identity)||(item.entityKey&&sentEntities.has(item.entityKey))){skippedDuplicate++;recordSkipped('重复',text);continue;}
-      if(text.length+1>available){skippedBudget++;recordSkipped('容量不足',text);continue;}
-      chosen.push(text);if(diagnostics&&item.coverage)coverage.push(item.coverage);seen.add(identity);if(item.entityKey)sentEntities.add(item.entityKey);available-=text.length+1;
+    const part=chosen.length?(continuation?'\n':storyTitle(title)+'\n')+chosen.join('\n'):'';
+    if(part&&!continuation){
+      if(story)narrativeIndex=result.length;
+      result.push(part);
     }
-    const omitted=skippedBudget+skippedDuplicate+skippedEmpty;
-    const details={title,selected:chosen.length,omitted,skippedBudget,skippedDuplicate,skippedEmpty,skippedSamples};
-    if(!chosen.length){breakdown.push({...details,chars:0});continue;}
-    const section=title+'\n'+chosen.reverse().join('\n');
-    result.push(section);
-    remaining-=section.length+(result.length>1?2:0);
-    breakdown.push({...details,chars:Array.from(section).length});
+    if(diagnostics)breakdown.push({title,selected:chosen.length,omitted:skippedBudget+skippedDuplicate+skippedEmpty,
+      skippedBudget,skippedDuplicate,skippedEmpty,skippedSamples,chars:Array.from(part).length});
   }
+  if(narrativeIndex>=0)result[narrativeIndex]=leafSection+'\n'+narrative.sort(sourceOrder).map(x=>x.text.trim()).join('\n');
   const coldTitle='【其余档案名录（只有名称，不代表当前状态）】';
   const coldOverhead=coldTitle.length+1+(result.length?2:0);
   let coldRoom=Math.max(0,Math.min(remaining,Math.floor(capacity*.12),1000)-coldOverhead);
@@ -1525,6 +1619,7 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   if(diagnostics&&typeof diagnostics==='object'){
     diagnostics.budgetTokens=Math.floor(budget/3);
     diagnostics.usedTokens=Math.ceil(text.length/3);
+    diagnostics.archivePriority=groups.length?{share,selected:protectedDetails}:null;
     diagnostics.sections=breakdown;
     // Only full, selected narrative rows are substitutes. A name, entity,
     // recall excerpt or a budget-skipped chapter is not proof of coverage.
@@ -1597,23 +1692,79 @@ export function recentAiStart(chat,keep=3){
   if(!indices.length)return 0;
   return n===0?chat.length:indices.length<=n?0:indices[indices.length-n];
 }
-// Chapters arrive in dependency order from validChapters. Compute the first
-// source floor and parented IDs once, then group the roots the planner needs.
-function compressionForest(memory,chat){
-  const chapters=validChapters(memory,chat),first=new Map(),parented=new Set();
+// validChapters supplies children before parents. Share source bounds with the
+// compressor; do not expand every ancestor into a second copy of all its floors.
+function chapterSourceForest(chapters){
+  const spans=new Map(),parented=new Set();
   for(const chapter of chapters){
-    let floor=Infinity;
+    let start=Infinity,end=-Infinity,depth=1;
     for(const id of chapter.children){
       parented.add(id);
-      floor=Math.min(floor,id.startsWith('floor:')?Number(id.slice(6)):(first.get(id)??Infinity));
+      if(id.startsWith('floor:')){
+        const floor=Number(id.slice(6));
+        start=Math.min(start,floor);end=Math.max(end,floor);
+      }else{
+        const child=spans.get(id);
+        start=Math.min(start,child.start);end=Math.max(end,child.end);
+        depth=Math.max(depth,child.level+1);
+      }
     }
-    first.set(chapter.id,floor);
+    const level=Number.isSafeInteger(chapter.level)&&chapter.level>0?chapter.level:depth;
+    spans.set(chapter.id,{chapter,start,end,level});
   }
-  const byLevel=new Map();
-  for(const chapter of chapters){
+  return {spans,parented};
+}
+// Only structured leaf time is evidence. The old chapter.time is just the first
+// nonempty child time; prose, vague clocks and metadata update times are not endpoints.
+const datedLeaves=new WeakMap();
+function datedLeaf(memory,floor){
+  const leaf=memory.leaves[floor];
+  if(!leaf?.time)return null;
+  const cached=datedLeaves.get(leaf);
+  if(cached?.raw===leaf.time)return cached.stamp;
+  const normalized=normalizedStoryTime(cleanString(leaf.time,100).replace(/\s*·\s*/,' '));
+  const parts=/^(\d{4}\/\d{2}\/\d{2})(?: · (\d{2}:\d{2})(?:–(\d{2}:\d{2}))?)?$/.exec(normalized);
+  const stamp=parts?{day:parts[1],from:parts[2]||'',to:parts[3]||parts[2]||''}:null;
+  datedLeaves.set(leaf,{raw:leaf.time,stamp});
+  return stamp;
+}
+const dateClock=(day,clock)=>day+(clock?' · '+clock:'');
+function chapterStoryTime(memory,spans,{chapter,start,end}){
+  const first=datedLeaf(memory,start),last=start===end?first:datedLeaf(memory,end);
+  if(!first&&!last)return '';
+  // Only inspect shortlisted roots. Legacy/rebuilt child arrays need not be in
+  // story order; follow exact references (never visit every floor in the interval).
+  const stack=[chapter.id],seen=new Set(),floors=[];
+  while(stack.length){
+    const id=stack.pop();
+    if(seen.has(id))continue;
+    seen.add(id);
+    if(id.startsWith('floor:'))floors.push(Number(id.slice(6)));
+    else for(const child of spans.get(id).chapter.children)stack.push(child);
+  }
+  let previousDay='',previousClock='';
+  for(const floor of floors.sort((a,b)=>a-b)){
+    const t=floor===start?first:floor===end?last:datedLeaf(memory,floor);
+    if(!t)continue;
+    if(t.day<previousDay||t.to<t.from||(t.day===previousDay&&t.from&&t.from<previousClock))return '';
+    if(t.day!==previousDay||t.to)previousClock=t.to;
+    previousDay=t.day;
+  }
+  if(!last)return '起于 '+dateClock(first.day,first.from);
+  if(!first)return '截至 '+dateClock(last.day,last.to);
+  if(first.day===last.day){
+    if(!first.from||!last.to)return first.day;
+    return dateClock(first.day,first.from)+(first.from===last.to?'':'–'+last.to);
+  }
+  const endDay=first.day.slice(0,4)===last.day.slice(0,4)?last.day.slice(5):last.day;
+  return dateClock(first.day,first.from)+' → '+dateClock(endDay,last.to);
+}
+function compressionForest(memory,chat){
+  const {spans,parented}=chapterSourceForest(validChapters(memory,chat)),byLevel=new Map();
+  for(const {chapter,start} of spans.values()){
     if(parented.has(chapter.id))continue;
     const group=byLevel.get(chapter.level)||[];
-    group.push({id:chapter.id,summary:chapter.summary,time:chapter.time,floor:first.get(chapter.id)});
+    group.push({id:chapter.id,summary:chapter.summary,time:chapter.time,floor:start});
     byLevel.set(chapter.level,group);
   }
   return {parented,byLevel};

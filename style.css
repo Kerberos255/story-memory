@@ -189,6 +189,7 @@
 .sm-dialog input[aria-invalid=true]:focus-visible{outline-color:var(--danger)}
 .sm-fields-grid.is-disabled{opacity:.55}
 .sm-fields-grid.is-disabled .sm-input{cursor:not-allowed}
+.sm-field.is-disabled .sm-input{opacity:.55;cursor:not-allowed}
 .sm-settings-draft-note{margin:0;color:var(--accent);font-size:var(--sm-type-meta);line-height:1.5}
 .sm-form-stack{display:grid;gap:10px}
 .sm-kv-editor,.sm-kv-list{display:grid;gap:8px}
