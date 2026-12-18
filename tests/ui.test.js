@@ -2649,3 +2649,47 @@ test('archive views show full expanded status and actual plan source without rew
   assert.equal(find(dialog,x=>x.textContent==='已取消'),undefined);
   assert.equal(JSON.stringify(memory),before);
 }));
+
+test('archive share updates its token hint and previews the draft without saving until asked',()=>withUI(async body=>{
+  let cfg=defaultSettings(),draft,saves=0;
+  const ctx={chat:[],getCurrentChatId:()=> 'archive-share-settings',getTokenCountAsync:async text=>Math.ceil(text.length/3)};
+  const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,
+    previewHistory:(_ctx,_memory,options)=>{draft=options;return [];},
+    saveSettings:options=>{cfg=options;saves++;},queue:{busy:false}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  const button=name=>find(dialog,x=>x.tag==='button'&&x.textContent===name);
+  const input=name=>find(dialog,x=>x.tag==='input'&&x.attrs['aria-label']===name);
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+  const share=input('档案预算占比（%）'),total=input('记忆长度上限（约 Tokens）');
+  const help=share.parent.children[2];
+  assert.equal(share.value,'15');assert.match(help.textContent,/2,400 Tokens/);
+  total.value='12000';total.fire('input');
+  assert.match(help.textContent,/1,800 Tokens/);
+  share.value='20';share.fire('input');
+  assert.match(help.textContent,/2,400 Tokens/);
+  button('预览发送内容').fire('click');
+  assert.equal(draft.injection.archiveShare,20);
+  assert.equal(draft.injection.budget,12000);
+  assert.equal(cfg.injection.archiveShare,15);
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(walk(dialog).some(x=>x.textContent.includes('档案优先额度：约 2,400 Tokens')));
+  button('关闭').fire('click');
+  share.value='100.5';share.fire('input');
+  button('保存设置').fire('click');button('预览发送内容').fire('click');
+  assert.equal(saves,0);assert.equal(share.attrs['aria-invalid'],'true');
+  assert.equal(find(dialog,x=>x.className==='sm-record-modal-overlay'),undefined);
+  for(const name of ['物品状态','场景地点','人物档案','计划与伏笔']){
+    const flag=input(name);
+    flag.checked=false;flag.fire('change');
+  }
+  assert.equal(share.disabled,true);assert.match(help.textContent,/开启任一档案/);
+  button('保存设置').fire('click');
+  assert.equal(saves,1);assert.equal(cfg.injection.archiveShare,15);
+  assert.equal(share.value,'15');assert.equal(cfg.injection.budget,12000);
+  const flag=input('物品状态');flag.checked=true;flag.fire('change');
+  assert.equal(share.disabled,false);
+  share.value='0';share.fire('input');
+  assert.match(help.textContent,/不额外预留/);
+  button('保存设置').fire('click');
+  assert.equal(cfg.injection.archiveShare,0);
+}));
