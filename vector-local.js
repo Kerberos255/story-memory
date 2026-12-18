@@ -1,6 +1,6 @@
 // Standalone browser-side embeddings, completely independent from SillyTavern's secret vault.
 // Cache is rebuildable; canonical summaries always remain in chat metadata.
-import {META_KEY,hashText,leafValid,validChapters,deriveState} from './core.js';
+import {META_KEY,hashText,leafValid,validChapters,deriveState,externalVisibilitySignature} from './core.js';
 const DB='story-memory-embeddings-v1',TABLE='entries';
 let opening;
 function db(){
@@ -207,8 +207,9 @@ export function candidates(ctx,memory){
  */
 export async function indexSummaries(ctx,memory,settings,signal,options=null){
   if(!settings.vector?.enabled)return 0;
-  const prefix=scopeId(ctx,settings),records=candidates(ctx,memory);
-  const stored=await rows(prefix),lookup=new Map(stored.map(x=>[x.id,x]));
+  const prefix=scopeId(ctx,settings),stored=await rows(prefix);
+  const records=candidates(ctx,memory),lookup=new Map(stored.map(x=>[x.id,x]));
+  let visibility=externalVisibilitySignature(ctx.chat),liveText=null;
   const desired=new Set(records.map(x=>prefix+x.key));
   const stale=stored.filter(x=>!desired.has(x.id)).map(x=>x.id);
   const full=!options||options.full===true;
@@ -222,7 +223,14 @@ export async function indexSummaries(ctx,memory,settings,signal,options=null){
   let count=0;
   for(let i=0;i<changed.length;i+=6){
     if(signal?.aborted)break;
-    const batch=changed.slice(i,i+6),vectors=await embed(settings,batch.map(x=>x.text),signal);
+    const currentVisibility=externalVisibilitySignature(ctx.chat);
+    if(currentVisibility!==visibility){
+      visibility=currentVisibility;
+      liveText=new Map(candidates(ctx,memory).map(row=>[row.key,row.text]));
+    }
+    const batch=changed.slice(i,i+6).filter(row=>!liveText||liveText.get(row.key)===row.text);
+    if(!batch.length)continue;
+    const vectors=await embed(settings,batch.map(x=>x.text),signal);
     if(signal?.aborted||prefix!==scopeId(ctx,settings))return count;
     const latest=ctx.chatMetadata?.[META_KEY]||memory;
     // Never write embeddings computed from a superseded metadata snapshot.
@@ -268,10 +276,12 @@ export function similarityThreshold(value){
 }
 export async function recall(ctx,memory,settings,query,signal,keepFallback){
   if(!settings.vector?.enabled||!query?.trim())return [];
-  const prefix=scopeId(ctx,settings),current=new Map(candidates(ctx,memory).map(x=>[x.key,x.text]));
+  const prefix=scopeId(ctx,settings);
   const [q]=await embed(settings,[query.slice(-1800)],signal),target=normalizeEmbedding(q);
   const cached=await rows(prefix);
   if(signal?.aborted)return [];
+  // Native hides can change source eligibility without updating metadata.
+  const current=new Map(candidates(ctx,memory).map(x=>[x.key,x.text]));
   const threshold=similarityThreshold(settings.vector.threshold);
   const limit=Math.max(1,Math.min(10,Number(settings.vector.topK)||5));
   const pool=settings.vector.rerankEnabled?Math.max(limit,Math.min(30,Number(settings.vector.rerankCandidates)||15)):limit;

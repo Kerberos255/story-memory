@@ -2,7 +2,7 @@ import {chatScopeKey} from './chat-scope.js';
 import {ApiFault} from './api.js';
 import {countTokens} from './text-stats.js';
 import {summarizeFloor,summarizeChapter} from './summary-workflow.js';
-import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression,injectionTextWithinBudget} from './core.js';
+import {DEFAULT_SUMMARY_DELAY,peekMemory,readMemory,writeMemory,messageFingerprint,userFingerprint,taskForFloor,leafValid,hasHiddenSummarySource,commitLeaf,pendingFloors,automaticFloorIndices,hideReadyIndices,staleHiddenIndices,nextCompression,commitCompression,injectionTextWithinBudget} from './core.js';
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // Task updates do not change archive data or its revision. Preserve leaf
 // identities so derived-state checkpoints can still validate their prefix.
@@ -265,7 +265,8 @@ export class SummaryQueue{
     if(!fingerprint)return;
     let memory=peekMemory(ctx);
     const alreadyValid=leafValid(memory,ctx.chat,index);
-    if(archiveRetry?(!alreadyValid||!memory.leaves[index].archivesIncomplete):alreadyValid)return;
+    if(archiveRetry?(!alreadyValid||!memory.leaves[index].archivesIncomplete):
+      alreadyValid||hasHiddenSummarySource(memory,ctx.chat,index))return;
     const settings=this.getSettings();
     const previous=taskForFloor(memory,ctx.chat,index);
     const autoRetries=automatic?Math.max(0,Number(previous?.autoRetries)||0):0;

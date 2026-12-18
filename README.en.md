@@ -58,6 +58,10 @@ The model can look up records by name or alias and search summaries by short key
 
 The default is **1 lookup per reply, with up to 5 queries per lookup**, shared by records and summaries. Under **工具检索配置** (Tool Lookup Settings), choose 1–3 calls per reply and 1–10 queries per call. SillyTavern only makes a follow-up request to the main model when a lookup runs. Raising the limit can mean more than one follow-up; multiple queries in one lookup do not each trigger a separate request. An internal lookup failure asks the model to continue with what it has, without an automatic retry. If the main API rejects the entire generation request, SillyTavern still reports the error.
 
+An archive lookup returns current fields and earlier recorded changes separately, with source floor numbers. For longer histories, narrow the range or use the next-page hint.
+
+After enabling tool lookup, open **查看检索记录** (Lookup History) to see the queries and actual results grouped by reply. Each chat keeps up to 20 recent calls in this browser. Refreshing or turning tool lookup off does not erase saved records; no calls are recorded while it is off. If browser storage is unavailable, new records last only until reload. The log is not added to chat files or sent to the AI.
+
 ![Memory Retrieval settings for history search, semantic search, and tool lookup](docs/screenshots/retrieval.png)
 
 ## Summary settings

@@ -1,4 +1,5 @@
 import {createArchiveTool} from './archive-tool.js';
+import {createBrowserArchiveLogStore} from './archive-log-store.js';
 import {chatScopeKey} from './chat-scope.js';
 import {memorySettings,staleHiddenIndices,SETTINGS_KEY,META_KEY,peekMemory,writeMemory,addManual,editManual,removeManual,editGeneratedLeaf,deleteGeneratedLeaf,resumeGeneratedFloor,editGeneratedChapter,deleteGeneratedChapter,mergeEntities,unmergeEntity,rebaseDeletedMessages,correctEntity,clearEntityCorrection,setEntityRemoved,injectionTextWithinBudget} from './core.js';
 import {countTokens} from './text-stats.js';
@@ -23,7 +24,10 @@ let injectionRevision=0,hostStopping=false;
 let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
-const archiveTool=createArchiveTool(getContext,getSettings,()=>hostStopping);
+let accountHost;
+const archiveTool=createArchiveTool(getContext,getSettings,()=>hostStopping,{
+  storage:createBrowserArchiveLogStore(),readHost:()=>accountHost,onChange:()=>ui?.updateArchiveLog?.()
+});
 function getSettings(){
   return settings??=memorySettings(getContext()?.extensionSettings?.[SETTINGS_KEY]);
 }
@@ -366,13 +370,16 @@ function init(){
   const ctx=getContext();
   if(!ctx?.eventSource||!ctx?.chatMetadata||!ctx?.extensionSettings)return false;
   getSettings();
+  // Same native module already used by ST: no account API request or credentials.
+  // Hosts that cannot expose a verified profile keep diagnostics in memory only.
+  void import('/scripts/user.js').then(host=>{accountHost=host;ui?.updateArchiveLog?.();}).catch(()=>{});
   archiveTool.register(ctx);
   if(ctx.eventTypes.TOOL_CALLS_PERFORMED)ctx.eventSource.on(ctx.eventTypes.TOOL_CALLS_PERFORMED,invocations=>{try{archiveTool.performed(invocations);}catch{/* No extra side effects on the host chain. */}});
   vectorIndexer=new VectorIndexScheduler(getContext,getSettings,undefined,
     {onStatus:()=>ui?.updateVectorStatus?.()});
   queue=new SummaryQueue(getContext,()=>hostStopping?{enabled:false}:getSettings(),afterQueueChanged,
     {verifyRestore:verifyRestoredChat,hostBudget:hostInputBudget});
-  ui=mountUI({archiveLookupAvailability:archiveTool.status,context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
+  ui=mountUI({archiveLogScopeId:archiveTool.logScopeId,readArchiveLog:archiveTool.readLog,loadArchiveLog:archiveTool.loadLog,archiveLookupAvailability:archiveTool.status,context:getContext,memory:()=>peekMemory(getContext()),settings:getSettings,saveSettings,
     addManual:add,editManual:edit,removeManual:remove,
     correctEntity:saveEntityCorrection,clearEntityCorrection:removeEntityCorrection,setEntityRemoved:changeEntityRemoval,
     lastInjection:()=>lastGenerationInjection,hostBudget:hostInputBudget,vectorStatus:()=>vectorIndexer.status(),
@@ -398,7 +405,7 @@ function init(){
       lastChat=now;lastGenerationInjection=null;
       queue.cancel(false);vectorIndexer.cancel();lastIndexedRevisionKey='';ui?.resetChatView?.();
     }
-    rememberChatMessages();scheduleVectorWhenChanged();inject();ui?.refresh();refreshButtonStatus();
+    rememberChatMessages();scheduleVectorWhenChanged();inject();ui?.refresh();ui?.updateArchiveLog?.();refreshButtonStatus();
     void queue.protectOriginals(live).catch(()=>{}).finally(()=>{
       if(now===chatScopeKey(getContext())){queue.resume();notifyFailures();}
     });
