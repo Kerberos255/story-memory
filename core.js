@@ -83,8 +83,10 @@ export function hashText(text) {
   return (h>>>0).toString(16).padStart(8,'0');
 }
 const messageFingerprints=new WeakMap();
-function rawMessageFingerprint(message) {
-  if(!message || message.is_user || (message.is_system&&!message.extra?.story_memory_hidden)) return '';
+const externallyHidden=message=>Boolean(message?.is_system&&!message.extra?.story_memory_hidden);
+// Storage identity describes the source text and swipe, not model visibility.
+function sourceMessageFingerprint(message) {
+  if(!message||message.is_user)return '';
   const text=String(message.mes||''),swipe=String(message.swipe_id??0);
   const cached=messageFingerprints.get(message);
   if(cached?.text===text&&cached.swipe===swipe)return cached.fingerprint;
@@ -95,14 +97,15 @@ function rawMessageFingerprint(message) {
 // A marker is valid only for the exact text and swipe seen during our tool call.
 export function isArchivePreamble(message){
   const marker=message?.extra?.story_memory_tool_preamble;
-  return typeof marker==='string'&&marker!==''&&marker===rawMessageFingerprint(message);
+  return typeof marker==='string'&&marker!==''&&marker===sourceMessageFingerprint(message);
 }
 export function markArchivePreamble(message){
-  const fingerprint=rawMessageFingerprint(message);
+  if(externallyHidden(message))return;
+  const fingerprint=sourceMessageFingerprint(message);
   if(fingerprint)(message.extra??={}).story_memory_tool_preamble=fingerprint;
 }
 export function messageFingerprint(message){
-  return isArchivePreamble(message)?'':rawMessageFingerprint(message);
+  return externallyHidden(message)||isArchivePreamble(message)?'':sourceMessageFingerprint(message);
 }
 // Only a verified archive preamble or a host receipt containing the archive
 // invocation connects the turn across an auxiliary row. Never hide the row itself.
@@ -112,12 +115,12 @@ function isArchiveTurnAuxiliary(message){
   return Boolean(message?.is_system&&!message.is_user&&Array.isArray(invocations)&&
     invocations.some(row=>row?.name==='story_memory_lookup'));
 }
-function floorUserIndices(chat,index){
+function floorUserIndices(chat,index,includeHidden=false){
   const indices=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
     if(isArchiveTurnAuxiliary(m))continue;
-    if(!m?.is_user||(m.is_system&&!m.extra?.story_memory_hidden))break;
+    if(!m?.is_user||(!includeHidden&&externallyHidden(m)))break;
     indices.push(j);
   }
   return indices.reverse();
@@ -125,13 +128,42 @@ function floorUserIndices(chat,index){
 export function floorUserMessages(chat,index){
   return floorUserIndices(chat,index).map(i=>chat[i]);
 }
+const fingerprintInputs=(chat,indices)=>hashText(indices.map(i=>String(chat[i].mes||'')).join('\u001f'));
 export function userFingerprint(chat,index){
-  return hashText(floorUserMessages(chat,index).map(m=>String(m.mes||'')).join('\u001f'));
+  return fingerprintInputs(chat,floorUserIndices(chat,index));
 }
 export function leafValid(memory,chat,index){
-  const leaf=memory.leaves?.[index];
-  if(!leaf||leaf.fingerprint!==messageFingerprint(chat?.[index]))return false;
-  return !leaf.userFingerprint||leaf.userFingerprint===userFingerprint(chat,index);
+  const leaf=memory.leaves?.[index],fingerprint=messageFingerprint(chat?.[index]);
+  if(!leaf||!fingerprint||leaf.fingerprint!==fingerprint)return false;
+  // An old record without an input fingerprint cannot prove it did not use
+  // an externally hidden input from the same turn.
+  return leaf.userFingerprint?leaf.userFingerprint===userFingerprint(chat,index):
+    !floorUserIndices(chat,index,true).some(i=>externallyHidden(chat[i]));
+}
+/** Null means stale; otherwise the exact hidden rows that contributed to a stored record.
+ * Only use this for retaining local records, not as eligibility for any model request.
+ */
+function storedFloorSource(record,chat,index){
+  const message=chat?.[index];
+  if(!record?.fingerprint||record.fingerprint!==sourceMessageFingerprint(message)||isArchivePreamble(message))return null;
+  const hidden=externallyHidden(message)?[index]:[];
+  const visibleInputs=floorUserIndices(chat,index);
+  if(record.userFingerprint&&record.userFingerprint===fingerprintInputs(chat,visibleInputs))return hidden;
+  const allInputs=floorUserIndices(chat,index,true);
+  const hiddenInputs=allInputs.filter(i=>externallyHidden(chat[i]));
+  if(!record.userFingerprint)return hiddenInputs.concat(hidden);
+  // A saved summary might predate an earlier hide boundary. Its source can
+  // only have been a suffix of these consecutive inputs, not an arbitrary subset.
+  if(!hiddenInputs.length)return null;
+  const firstHiddenEnd=allInputs.length-visibleInputs.length;
+  for(let start=0;start<firstHiddenEnd;start++){
+    if(fingerprintInputs(chat,allInputs.slice(start))===record.userFingerprint)
+      return hiddenInputs.filter(i=>i>=allInputs[start]).concat(hidden);
+  }
+  return null;
+}
+export function hasHiddenSummarySource(memory,chat,index){
+  return Boolean(storedFloorSource(memory.leaves?.[index],chat,index)?.length);
 }
 /** Return a task only while its saved source still matches the current chat. */
 export function taskForFloor(memory,chat,index){
@@ -146,9 +178,9 @@ export function pendingFloors(memory,chat) {
   for(let i=0;i<(chat?.length||0);i++){
     const m=chat[i],fingerprint=messageFingerprint(m);
     if(!fingerprint) continue;
-    if(leafValid(memory,chat,i))continue;
+    if(leafValid(memory,chat,i)||hasHiddenSummarySource(memory,chat,i))continue;
     const skip=memory.skippedFloors?.[i];
-    if(skip?.fingerprint===fingerprint&&skip.userFingerprint===userFingerprint(chat,i))continue;
+    if(skip&&storedFloorSource(skip,chat,i)!==null)continue;
     pending.push(i);
   }
   return pending;
@@ -166,8 +198,7 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
   for(const [key,leaf] of Object.entries(memory.leaves||{})){
     const old=Number(key),index=at.get(previousChat[old]);
     if(!Number.isInteger(old)||!Number.isInteger(index)||!leaf||next.leaves[index])continue;
-    if(leaf.fingerprint!==messageFingerprint(chat[index]))continue;
-    if(leaf.userFingerprint&&leaf.userFingerprint!==userFingerprint(chat,index))continue;
+    if(storedFloorSource(leaf,chat,index)===null)continue;
     movedFloors.set(old,index);
     next.leaves[index]={...leaf,id:'floor:'+index,sourceIndex:index};
   }
@@ -202,8 +233,9 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
     if(!group)return [];
     return [[kind,Object.fromEntries(Object.entries(group).flatMap(([id,marker])=>{
       const moved=moveEntityId(kind,id);
-      return moved&&removalApplies(marker,id,kind,memory,previousChat)&&
-        removalApplies(marker,moved,kind,next,chat)?[[moved,marker]]:[];
+      return moved&&memory.leaves[entityOrigin(kind,id)]&&
+        storedFloorSource(marker,previousChat,entityOrigin(kind,id))!==null&&
+        storedFloorSource(marker,chat,entityOrigin(kind,moved))!==null?[[moved,marker]]:[];
     }))]];
   }));
   // A manual field remains valid as of the same point in the story on deletion
@@ -250,8 +282,12 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
         const oldSource=legacyAliasSource(origins,kind,sourceName);
         const sourceId=oldSource&&moveEntityId(kind,oldSource);
         const floor=entityOrigin(kind,oldSource);
-        return [[name,{...rule,targetId,...(sourceId?{sourceId,
-          sourceBinding:entityBinding(memory.leaves[floor],previousChat,floor)}:{sourceBinding:{deleted:true}})}]];
+        const leaf=memory.leaves[floor];
+        const sourceBinding=sourceId?{
+          ...entityBinding(leaf,previousChat,floor),
+          ...(leaf?.userFingerprint?{userFingerprint:leaf.userFingerprint}:{})
+        }:{deleted:true};
+        return [[name,{...rule,targetId,...(sourceId?{sourceId}:{}),sourceBinding}]];
       }
       const sourceId=rule.sourceId?moveEntityId(kind,rule.sourceId):null;
       return !rule.sourceId||sourceId?
@@ -260,8 +296,7 @@ export function rebaseDeletedMessages(memory,previousChat,chat){
   for(const [key,skip] of Object.entries(memory.skippedFloors||{})){
     const old=Number(key),index=at.get(previousChat[old]);
     if(!Number.isInteger(index)||!skip||next.skippedFloors[index])continue;
-    if(skip.fingerprint!==messageFingerprint(chat[index])||
-      skip.userFingerprint!==userFingerprint(chat,index))continue;
+    if(storedFloorSource(skip,chat,index)===null)continue;
     next.skippedFloors[index]={...skip};
   }
   const kept=new Set();
@@ -541,6 +576,28 @@ export function validChapters(memory,chat,validFloors=null){
     if(okay){valid.add(c.id);chapters.push(c);}
   }
   return chapters;
+}
+
+/** Local timeline/preview data only. Never use these rows for model recall. */
+export function storedSummaryView(memory,chat){
+  const timeline=[],validFloors=new Set(),excludedFloors=new Map(),excludedChapters=new Map();
+  const floors=Object.keys(memory.leaves||{}).map(Number).filter(Number.isSafeInteger).sort((a,b)=>a-b);
+  for(const index of floors){
+    const leaf=memory.leaves[index],hidden=storedFloorSource(leaf,chat,index);
+    if(hidden===null)continue;
+    timeline.push(leaf);validFloors.add(index);
+    if(hidden.length)excludedFloors.set(index,hidden);
+  }
+  const chapters=validChapters(memory,chat,validFloors);
+  if(excludedFloors.size)for(const chapter of chapters){
+    const affected=new Set();
+    for(const child of chapter.children){
+      const hidden=child.startsWith('floor:')?excludedFloors.get(Number(child.slice(6))):excludedChapters.get(child);
+      if(hidden)for(const row of hidden)affected.add(row);
+    }
+    if(affected.size)excludedChapters.set(chapter.id,[...affected].sort((a,b)=>a-b));
+  }
+  return {timeline,chapters,excludedFloors,excludedChapters};
 }
 
 const entityKinds=['items','scenes','characters','plans'];
@@ -864,7 +921,7 @@ export function activeEntityCorrection(memory,kind,entity,field){
 }
 // Require direct, narrow positive evidence that this is another physical
 // item. Owner/location differences alone can be ordinary movement.
-function clearlyDistinctItem(change,old){
+function explicitlyAnotherItem(change){
   const quote=entityNameKey(change.evidence),name=entityNameKey(change.name);
   if(!quote||!name)return false;
   // The distinction must qualify the item name, not a different person or
@@ -872,7 +929,11 @@ function clearlyDistinctItem(change,old){
   const beforeName=quote.split(name).slice(0,-1);
   // Only a short adjectival phrase immediately before the name is accepted.
   // An intervening person/action can introduce a transfer of the old item.
-  if(!beforeName.some(prefix=>/(?:另(?:有|一|外一)?|第[二三四五六七八九十2-9])(?:[张件把枚本份条颗块支台](?:同名|[^人把将给被拿放交在这那的，。；、：]{1,6}的)?|个(?:同名)?)$|(?:another|asecond|thesecond)(?:same-named)?$/.test(prefix)))return false;
+  return beforeName.some(prefix=>/(?:另(?:有|一|外一)?|第[二三四五六七八九十2-9])(?:[张件把枚本份条颗块支台](?:同名|[^人把将给被拿放交在这那的，。；、：]{1,6}的)?|个(?:同名)?)$|(?:another|asecond|thesecond)(?:same-named)?$/.test(prefix));
+}
+function clearlyDistinctItem(change,old){
+  if(!explicitlyAnotherItem(change))return false;
+  const quote=entityNameKey(change.evidence);
   return ['owner','location'].some(field=>{
     const version=old.fieldVersions?.[field]?.at(-1);
     if(version?.evidenceStatus!=='verified'||version.validToFloor!==null)return false;
@@ -1173,7 +1234,7 @@ export function deriveState(memory,chat,validFloors=null) {
       if(correction?.values&&typeof correction.values==='object'){
         const origin=entityOrigin(kind,entity.entity_id);
         if(!bindingMatches(correction.binding,memory.leaves[origin],chat,origin))continue;
-        let stale=0;const appliedFields=[],lockedFields=[],lockConflicts=[];
+        let stale=0;const appliedFields=[],lockedFields=[],lockConflicts=[],archiveCorrectionSources={};
         for(const [field,value] of Object.entries(correction.values)){
           const sourceVersion=entity.fieldVersions?.[field]?.at(-1)?.validFromFloor??-1;
           const fieldBinding=correction.sourceBindings?.[field];
@@ -1187,6 +1248,7 @@ export function deriveState(memory,chat,validFloors=null) {
           const locked=correction.locks?.[field]===true;
           const newer=newerThanCorrection(entity,correction,field);
           if(fieldSourceChanged){stale++;continue;}
+          if(Number.isSafeInteger(boundFloor)&&boundFloor>=0&&isValid(boundFloor))archiveCorrectionSources[field]=boundFloor;
           if(locked&&newer&&!Object.is(entity[field]??null,value??null))
             lockConflicts.push({field,floor:sourceVersion,extracted:entity[field]??null});
           // Locked fields retain the user's confirmed value; unlocked corrections yield to newer evidence.
@@ -1194,6 +1256,10 @@ export function deriveState(memory,chat,validFloors=null) {
           if(value===null)delete entity[field];else entity[field]=value;
           appliedFields.push(field);if(locked)lockedFields.push(field);
         }
+        // Read-only evidence for the lookup tool. Not part of saved memory,
+        // editable fields, prompts or the regular archive card.
+        if(Object.keys(archiveCorrectionSources).length)
+          Object.defineProperty(entity,'archiveCorrectionSources',{value:archiveCorrectionSources});
         entity.manualCorrection=appliedFields.length>0;
         if(appliedFields.length)Object.defineProperty(entity,'appliedCorrectionFields',{value:appliedFields});
         entity.correctionStale=Boolean(stale);
@@ -1212,10 +1278,40 @@ export function deriveState(memory,chat,validFloors=null) {
   for(const kind of entityKinds){
     const group=memory.entityRemovals?.[kind];
     if(!group||!Object.keys(group).length)continue;
+    const withheldIds=new Set(),withheldNames=new Set();
+    for(const [id,marker] of Object.entries(group)){
+      const floor=entityOrigin(kind,id),leaf=memory.leaves[floor];
+      if(floor===null||!Array.isArray(leaf?.delta?.[kind])||!storedFloorSource(marker,chat,floor)?.length)continue;
+      // A hidden but unchanged removed origin does not become a different
+      // identity just because ordinary replay can only see its later updates.
+      // Withhold an unresolved namesake until the normal identity is visible.
+      withheldIds.add(id);
+      for(const change of leaf.delta[kind]){
+        const name=entityNameKey(change.name);
+        if(name&&id===kind+':'+floor+':'+hashText(kind+'|'+name))withheldNames.add(name);
+      }
+    }
     const keep=row=>{
-      if(row.manual||!removalApplies(group[row.entity_id],row.entity_id,kind,memory,chat))return true;
-      removed[kind].push(row);
-      return false;
+      if(row.manual)return true;
+      if(removalApplies(group[row.entity_id],row.entity_id,kind,memory,chat)){
+        removed[kind].push(row);return false;
+      }
+      if(withheldIds.size){
+        const names=archiveCollisionNames(row),floor=entityOrigin(kind,row.entity_id);
+        const origin=Array.isArray(memory.leaves[floor]?.delta?.[kind])?memory.leaves[floor].delta[kind]:[];
+        if(withheldIds.has(row.entity_id)||
+          origin.some(change=>withheldIds.has(change.entity_id)&&names.has(entityNameKey(change.name))))return false;
+        if([...names].some(name=>withheldNames.has(name))){
+          // A real independent namesake still wins when its own visible source
+          // explicitly distinguishes another physical item. Do not trust a
+          // bare repeated 'add' or rebind the removed identity by name.
+          const text=isValid(floor)?[chat[floor],...floorUserMessages(chat,floor)].map(message=>String(message?.mes||'')).join('\n'):'';
+          const distinct=kind==='items'&&origin.some(change=>change.op==='add'&&
+            names.has(entityNameKey(change.name))&&explicitlyAnotherItem(change)&&text.includes(change.evidence));
+          if(!distinct)return false;
+        }
+      }
+      return true;
     };
     state[kind]=state[kind].filter(keep);
     archived[kind]=archived[kind].filter(keep);
@@ -1443,8 +1539,16 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
   }
   const currentEntities=new Map(groups.flatMap(({kind,entries})=>entries.filter(x=>x.entity_id)
     .map(x=>['entity:'+kind+':'+x.entity_id,{kind,entity:x}])));
+  const chapters=validChapters(memory,chat);
+  const {spans,parented}=chapterSourceForest(chapters);
+  const chapterIds=new Set((memory.chapters||[]).map(chapter=>chapter.id));
   const recallLines=hits=>hits.flatMap(hit=>{
     const key=String(hit.key||'');
+    // Recall may have finished before a native /hide, which does not change
+    // the memory revision. Recheck eligibility at the actual send boundary.
+    const floor=key.match(/^(?:floor|source):(\d+)$/);
+    if(floor&&!leafValid(memory,chat,Number(floor[1])))return [];
+    if((/^(?:comp|chapter):/.test(key)||hit.kind==='chapter'||chapterIds.has(key))&&!spans.has(key))return [];
     if(key.startsWith('entity:')){
       const record=currentEntities.get(key);
       // Reuse current validation and stale formatting instead of replaying
@@ -1455,8 +1559,6 @@ export function injectionText(memory,chat,settings,vectorHits=[],historyHits=[],
     return !kind||allowedKinds.has(kind)?[{...note(hit.text),archiveKind:kind}]:[];
   });
   if(settings.retrieval?.enabled!==false)add('【相关历史】',recallLines(historyHits));
-  const chapters=validChapters(memory,chat);
-  const {spans,parented}=chapterSourceForest(chapters);
   const keepStart=recentAiStart(chat,Math.max(0,Number(settings.summary?.keepRecent??6)));
   const visible=state.timeline.filter(leaf=>leaf.sourceIndex<keepStart&&!parented.has(leaf.id)).slice(-22);
   add(leafSection,visible.map(x=>({text:(x.time?'['+x.time+'] ':'')+x.summary,identity:x.summary,coverage:x.id,
@@ -1653,11 +1755,16 @@ export function memoryTokenBudget(settings,hostInputTokens){
   const budget=Number.isFinite(window)&&window>0?Math.min(configured,Math.floor(window*.25)):configured;
   return {configured,budget};
 }
+export const externalVisibilitySignature=chat=>{
+  const hidden=[];
+  for(let i=0;i<(chat?.length||0);i++)if(externallyHidden(chat[i]))hidden.push(i);
+  return hidden.join(',');
+};
 export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=[],historyHits=[],countTokens,diagnostics=null,personaName='',hostInputTokens){
   const {configured,budget:budgetTokens}=memoryTokenBudget(settings,hostInputTokens);
   let maxChars=budgetTokens*3,tokenizerUnavailable=false,entityCount=0;
   for(let attempt=0;attempt<8;attempt++){
-    const usage=diagnostics?{}:null;
+    const usage=diagnostics?{}:null,visibility=externalVisibilitySignature(chat);
     const text=injectionText(memory,chat,settings,vectorHits,historyHits,usage,maxChars,personaName);
     if(usage?.entities)entityCount=Object.values(usage.entities).reduce((sum,n)=>sum+n,0);
     // If ST cannot count tokens, conservatively budget two tokens per UTF-16
@@ -1665,6 +1772,7 @@ export async function injectionTextWithinBudget(memory,chat,settings,vectorHits=
     const measured=!text?{tokens:0,estimated:false}:
       tokenizerUnavailable?{tokens:Math.ceil(text.length*2),estimated:true}:await countTokens(text);
     if(measured.estimated)tokenizerUnavailable=true;
+    if(text&&visibility!==externalVisibilitySignature(chat))continue;
     const used=measured.estimated?Math.max(measured.tokens,text.length*2):measured.tokens;
     if(!text||used<=budgetTokens){
       if(diagnostics)Object.assign(diagnostics,usage,{
@@ -1760,9 +1868,13 @@ function chapterStoryTime(memory,spans,{chapter,start,end}){
   return dateClock(first.day,first.from)+' → '+dateClock(endDay,last.to);
 }
 function compressionForest(memory,chat){
-  const {spans,parented}=chapterSourceForest(validChapters(memory,chat)),byLevel=new Map();
+  const chapters=validChapters(memory,chat);
+  // Hidden sources keep their existing hierarchy, but are never submitted for
+  // compression. Do not build duplicate chapters from their visible siblings.
+  const stored=chapters.length===(memory.chapters?.length||0)?null:storedSummaryView(memory,chat);
+  const {spans,parented}=chapterSourceForest(stored?.chapters??chapters),byLevel=new Map();
   for(const {chapter,start} of spans.values()){
-    if(parented.has(chapter.id))continue;
+    if(parented.has(chapter.id)||stored?.excludedChapters.has(chapter.id))continue;
     const group=byLevel.get(chapter.level)||[];
     group.push({id:chapter.id,summary:chapter.summary,time:chapter.time,floor:start});
     byLevel.set(chapter.level,group);

@@ -107,7 +107,7 @@ test('embedding cache uses compact Float32 vectors with legacy array similarity 
 });
 
 
-test('repeated vector recall reuses a bounded IndexedDB scope snapshot',async()=>{
+test('vector cache reuse rechecks native hidden sources during embedding and recall',async()=>{
   const oldFetch=globalThis.fetch,oldDb=globalThis.indexedDB,oldRange=globalThis.IDBKeyRange;
   const values=new Map();let reads=0;
   const request=make=>{
@@ -148,6 +148,32 @@ test('repeated vector recall reuses a bounded IndexedDB scope snapshot',async()=
     const b=await recall(ctx,memory,settings,'塔楼');
     assert.equal(b[0].key,'floor:0');
     assert.equal(reads,before+1,'second query must not clone the same IDB collection again');
+    const fetchVector=globalThis.fetch;
+    globalThis.fetch=async(...args)=>{
+      const response=await fetchVector(...args);
+      chat[0].is_system=true;
+      return response;
+    };
+    assert.deepEqual(await recall(ctx,memory,settings,'钥匙'),[],'hide during query embedding blocks a cached hit');
+    globalThis.fetch=fetchVector;
+    chat[0].is_system=false;
+    assert.equal((await recall(ctx,memory,settings,'钥匙'))[0].key,'floor:0','unhide reactivates the same cache');
+    const longChat=Array.from({length:7},(_,index)=>({mes:'剧情线索 '+index}));
+    const longMemory=freshMemory();
+    longChat.forEach((row,index)=>{
+      longMemory.leaves[index]=commitLeaf(freshMemory(),index,messageFingerprint(row),
+        normalizeDelta({summary:row.mes})).leaves[index];
+    });
+    const submitted=[];
+    globalThis.fetch=async(...args)=>{
+      submitted.push(...JSON.parse(args[1].body).input);
+      const response=await fetchVector(...args);
+      longChat[6].is_system=true;
+      return response;
+    };
+    const count=await indexSummaries({...ctx,chat:longChat,getCurrentChatId:()=>'hidden-indexing'},longMemory,settings);
+    assert.equal(count,6);
+    assert.deepEqual(submitted,longChat.slice(0,6).map(row=>row.mes));
   }finally{
     globalThis.fetch=oldFetch;globalThis.indexedDB=oldDb;globalThis.IDBKeyRange=oldRange;
   }

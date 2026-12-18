@@ -662,6 +662,26 @@ test('source button opens original message details without mutating archived mem
   assert.equal(memory.leaves[0].summary,'剧情摘要');
 }));
 
+test('tool lookup log lazily shows the original as text, has no manual clear, and closes on chat change',()=>withUI(body=>{
+  const cfg=defaultSettings();cfg.retrieval.modelLookup=true;
+  const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=> 'sample'};
+  const raw=JSON.stringify({结果:[{查询:'灯',结果:{类别:'物品',名称:'<em>北港</em>'}}]});
+  const records=[{turn:1,n:1,at:1000,floor:4,queries:['物品 · 灯'],status:'命中',note:'',reply:raw}];let reads=0,loads=0;
+  const view=mountUI({context:()=>ctx,memory:freshMemory,settings:()=>cfg,queue:{},
+    archiveLookupAvailability:()=> 'ready',readArchiveLog:()=>{reads++;return {rows:records,mode:'browser'};},
+    loadArchiveLog:()=>{loads++;}});
+  view.open();const dialog=body.children[0].shadow.children[1];
+  find(dialog,x=>x.className?.includes('sm-nav-item')&&walk(x).some(y=>y.textContent==='设置')).fire('click');
+  const trigger=find(dialog,x=>x.tag==='button'&&x.textContent==='查看检索记录');assert.ok(trigger);assert.equal(reads,0);
+  trigger.fire('click');const panel=find(dialog,x=>x.className?.includes('sm-tool-log'));
+  assert.ok(panel);assert.equal(reads,1);assert.equal(loads,1);const item=find(panel,x=>x.className==='sm-log-call');assert.ok(item);
+  assert.ok(!find(item,x=>x.tag==='pre'));expandRecord(item);
+  assert.equal(find(item,x=>x.tag==='pre').textContent,raw);assert.ok(!find(item,x=>x.tag==='em'));
+  assert.ok(!find(panel,x=>x.textContent==='清空记录'));
+  assert.ok(find(panel,x=>x.textContent==='每个聊天保留最近 20 次调用，仅保存在此浏览器。'));
+  view.resetChatView();assert.ok(!find(dialog,x=>x.className?.includes('sm-tool-log')));
+}));
+
 test('memory retrieval groups historical and semantic search while hiding vector setup by default',()=>withUI(body=>{
  const ctx={chat:[],chatMetadata:{},getCurrentChatId:()=>''};let saved;
  const view=mountUI({context:()=>ctx,memory:freshMemory,settings:defaultSettings,
