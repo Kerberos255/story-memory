@@ -7,6 +7,14 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // Task updates do not change archive data or its revision. Preserve leaf
 // identities so derived-state checkpoints can still validate their prefix.
 const copyTasks=memory=>({...memory,tasks:{...memory.tasks}});
+// Archive writes replace data immutably. Only a tasks-only wrapper can reuse a
+// coverage measurement; compare all other fields, not just the revision number.
+function sameArchiveData(before,after){
+  if(before===after)return true;
+  const keys=Object.keys(before).filter(k=>k!=='tasks');
+  return keys.length===Object.keys(after).filter(k=>k!=='tasks').length&&
+    keys.every(k=>Object.hasOwn(after,k)&&before[k]===after[k]);
+}
 const BACKOFF_MS=[30000,120000,300000];
 const isTransient=err=>err instanceof ApiFault&&
   (err.code==='network_error'||err.code==='timeout'||[429,500,502,503,504].includes(err.status));
@@ -178,15 +186,23 @@ export class SummaryQueue{
     const matches=()=>{const live=this.getContext();return chatScopeKey(live)===key&&
       live?.chatMetadata===scope.metadata&&live?.chat===scope.chat;};
     if(!key||!matches()||!scope.chat?.some(row=>row?.is_system&&row.extra?.story_memory_hidden))return 0;
-    if(this.hiding)await this.hiding;
-    while(this.restoring)await this.restoring;
+    while(this.hiding||this.restoring)await (this.hiding||this.restoring);
     if(!matches())return 0;
-    const cfg=this.getSettings(),memory=peekMemory(ctx);
     if(!coverage){
-      try{coverage=await this.preparedCoverage(ctx,cfg,memory);}
-      catch{coverage=new Set();}
-      if(!matches()||cfg!==this.getSettings()||memory!==peekMemory(ctx))return 0;
+      // Failed tasks do not alter coverage. Recheck one actual archive change
+      // before ST filters messages; if it keeps changing, prefer our originals.
+      coverage=new Set();
+      for(let pass=0;pass<2;pass++){
+        const cfg=this.getSettings(),memory=peekMemory(ctx);
+        let checked;
+        try{checked=await this.preparedCoverage(ctx,cfg,memory);}catch{/* Restore our originals. */}
+        while(this.hiding||this.restoring)await (this.hiding||this.restoring);
+        if(!matches())return 0;
+        if(!checked)break;
+        if(cfg===this.getSettings()&&sameArchiveData(memory,peekMemory(ctx))){coverage=checked;break;}
+      }
     }
+    // restoreStale rechecks live fingerprints; no await after the snapshot check.
     return this.restoreStale(key,false,scope,coverage);
   }
   async hideCompleted(key=this.currentKey()){
