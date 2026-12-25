@@ -103,12 +103,24 @@ function inject(preserveCurrent=false){
 }
 async function injectForGeneration(ctx,cfg,hits,historyHits,memory,isCurrent,budget,abort){
   if(!ctx?.setExtensionPrompt||!isCurrent())return false;
-  const usage={};
-  const text=await injectionTextWithinBudget(
-    memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1,budget);
-  if(!isCurrent())return false;
-  if(peekMemory(ctx).revision!==memory.revision)throw Error('记忆在生成前发生变化');
-  if(staleHiddenIndices(memory,ctx.chat,usage.coveredFloors,cfg).length){
+  let usage,text,safe=false;
+  for(let pass=0;pass<2;pass++){
+    usage={};
+    text=await injectionTextWithinBudget(
+      memory,ctx.chat,cfg,hits,historyHits,value=>countTokens(ctx,value),usage,ctx.name1,budget);
+    if(!isCurrent())return false;
+    const live=peekMemory(ctx);
+    if(live.revision===memory.revision){
+      // Rare: optional recall displaced a hidden floor's full summary. Try
+      // the checked no-recall plan rather than cancelling an ordinary send.
+      safe=!staleHiddenIndices(live,ctx.chat,usage.coveredFloors,cfg).length;
+      if(safe||pass||(!hits.length&&!historyHits.length))break;
+    }else if(pass)throw Error('记忆在生成前持续发生变化');
+    // A completed leaf/chapter can change the archive during tokenization.
+    // Rebuild once from live state; never reuse search hits from an older view.
+    memory=live;hits=[];historyHits=[];
+  }
+  if(!safe){
     // ST already filtered its live message array before interceptors. Don't
     // reinsert raw text and bypass formatter/regex; safely abort this rare race.
     abort?.(true);
