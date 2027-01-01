@@ -13,6 +13,8 @@ import {mountUI} from './ui.js';
 import {SummaryFailureNotifier,actionableSummaryFailures} from './notifications.js';
 import {refreshAfterInstallOrUpdate,verifyRestoredChat} from './lifecycle.js';
 import {ensureStoryMemoryEntry} from './toolbar.js';
+import {SPRESET_COMPAT_BUNDLE} from './spreset-compat.js';
+import {createGlobalCompatImporter} from './spreset-script-manager.js';
 // Pure private ST extension. No external scripts, analytics or dependencies.
 let ui,queue,vectorIndexer,failureNotifier,lastChat='',settings;
 let lastIndexedRevisionKey='';
@@ -24,6 +26,15 @@ let injectionRevision=0,hostStopping=false;
 let generationInjectionRevision=0;
 function rememberChatMessages(){knownChatMessages=[...(getContext()?.chat||[])];}
 const getContext=()=>{try{return window.SillyTavern?.getContext?.()||null;}catch{return null;}};
+let hostIsGenerating=null;
+const compatImporter=createGlobalCompatImporter({bundle:SPRESET_COMPAT_BUNDLE,getContext,
+  canWrite:()=>{try{return !hostStopping&&typeof hostIsGenerating==='function'&&!hostIsGenerating();}catch{return false;}},
+  notify:result=>{
+    if(result.status==='imported')globalThis.toastr?.info?.('已导入全局脚本，默认关闭；使用 SPreset 时可在酒馆助手中启用。','SPreset 兼容补丁');
+    else if(result.status==='updated')globalThis.toastr?.info?.('已更新全局兼容脚本，保留原来的启用状态。','SPreset 兼容补丁');
+    else if(['write-failed','readback-mismatch','readback-failed'].includes(result.status))globalThis.toastr?.warning?.('无法确认兼容脚本已保存，未标记完成。下次加载会重新检查。','SPreset 兼容补丁');
+    else if(result.status==='conflict')globalThis.toastr?.warning?.('检测到同名、重复或已修改的兼容脚本，未自动覆盖。','SPreset 兼容补丁');
+  }});
 let accountHost;
 const archiveTool=createArchiveTool(getContext,getSettings,()=>hostStopping,{
   storage:createBrowserArchiveLogStore(),readHost:()=>accountHost,onChange:()=>ui?.updateArchiveLog?.()
@@ -338,12 +349,15 @@ function refreshBlockReason(){
   return ui?.getRefreshBlockReason?.()||null;
 }
 export function storyMemoryOnInstall(){
+  compatImporter.invalidate();
   return refreshAfterInstallOrUpdate('安装',{getExtensionBlockReason:refreshBlockReason});
 }
 export function storyMemoryOnUpdate(){
+  compatImporter.invalidate();
   return refreshAfterInstallOrUpdate('更新',{getExtensionBlockReason:refreshBlockReason});
 }
 export async function storyMemoryOnDisable(){
+  compatImporter.stop();
   if(!hostStopping){
     hostStopping=true;
     archiveTool.clear();
@@ -382,6 +396,10 @@ function init(){
   const ctx=getContext();
   if(!ctx?.eventSource||!ctx?.chatMetadata||!ctx?.extensionSettings)return false;
   getSettings();
+  // Install/update hooks may still reference the previous module. Reconcile
+  // only in the newly loaded page, once per checked bundle, with bounded retry.
+  void import('/script.js').then(host=>{hostIsGenerating=host.isGenerating;compatImporter.start();},
+    ()=>compatImporter.start());
   // Same native module already used by ST: no account API request or credentials.
   // Hosts that cannot expose a verified profile keep diagnostics in memory only.
   void import('/scripts/user.js').then(host=>{accountHost=host;ui?.updateArchiveLog?.();}).catch(()=>{});
@@ -463,6 +481,7 @@ function init(){
     if(++tries>60)clearInterval(timer);
   },1000);
   window.addEventListener('pagehide',()=>{
+    compatImporter.stop();
     archiveTool.clear();
     queue.cancel();vectorIndexer.cancel();observer?.disconnect();clearInterval(timer);
     ++injectionRevision;

@@ -16,6 +16,12 @@ Your character returns home, but the model has forgotten who they were supposed 
 
 Automatic summaries and automatic hiding are on for new installs. Opening an existing chat can catch up on up to five replies. Older messages are hidden only when a complete memory can take their place, and the original text is not deleted. Turn both off in **设置 → 摘要设置** (Settings → Summary Settings) if you prefer to start manually. Updates keep your settings.
 
+### Optional: SPreset tool compatibility
+
+If Tavern Helper is installed, installing or updating Story Memory checks its global scripts and imports or updates the SPreset selective tool-consumption patch. New imports are disabled by default. A verified older script is updated in place, preserving its name, location, enabled state, buttons, and data. An up-to-date script is left untouched; unknown, edited, or duplicate scripts are not overwritten. Without Tavern Helper, Story Memory continues to work normally. Deleting the patch manually does not recreate it repeatedly within the same version.
+
+Enable this patch in Tavern Helper's global scripts only if you use SPreset's tool-argument-to-text consumption feature. It protects Story Memory's `story_memory_lookup` tool so the tavern can execute archive lookups natively; other recognized tools retain SPreset's existing behavior. The patch does not change SPreset settings or make additional model requests. It is currently compatible with SillyTavern **1.19.1** and verified SPreset source fingerprints. It does not take over SPreset when the version or source does not match, and leaves uncertain tool-call structures to native handling. Tavern Helper **4.13.2** has been verified. Disabling or uninstalling Story Memory does not automatically delete your global script.
+
 ## Timeline and records
 
 - **Revisit a scene.** Search the timeline or enter a message number such as `#42`. Check the original message, edit the summary, or delete it. Switch to the grouped view when you want to skim a longer stretch of the story.
