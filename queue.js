@@ -291,7 +291,9 @@ export class SummaryQueue{
     const maxRetries=trial||archiveRetry?0:Math.max(0,Math.min(2,Number(settings.summary?.retry)||0));
     for(let attempt=0;attempt<=maxRetries;attempt++){
       if(key!==this.currentKey()||controller.signal.aborted)return;
-      memory=copyTasks(peekMemory(this.getContext()));
+      const live=this.getContext();
+      if(messageFingerprint(live?.chat?.[index])!==fingerprint||userFingerprint(live.chat,index)!==userFp)return;
+      memory=copyTasks(peekMemory(live));
       const savedPart=taskForFloor(memory,ctx.chat,index)?.checkpoint;
       memory.tasks[index]={status:'running',attempts:attempts+attempt+1,
         autoRetries,updatedAt:Date.now(),fingerprint,userFingerprint:userFp,
@@ -327,6 +329,8 @@ export class SummaryQueue{
         return;
       }catch(err){
         if(key!==this.currentKey()||controller.signal.aborted)return;
+        const live=this.getContext();
+        if(messageFingerprint(live?.chat?.[index])!==fingerprint||userFingerprint(live.chat,index)!==userFp||err?.code==='invalid_summary_source')return;
         const retryable=isTransient(err);
         if(retryable&&attempt<maxRetries){await sleep(900*(attempt+1));continue;}
         const canRecover=!trial&&!archiveRetry&&(retryable||err?.code==='main_api_busy')&&settings.autoSummary&&autoRetries<BACKOFF_MS.length;
