@@ -104,22 +104,38 @@ export function markArchivePreamble(message){
   const fingerprint=sourceMessageFingerprint(message);
   if(fingerprint)(message.extra??={}).story_memory_tool_preamble=fingerprint;
 }
+// ST stores reasoning separately from mes. Empty or invisible placeholder
+// text is not a narrative floor. Do not infer intent from nonempty prose.
+export function hasStoryBody(message){
+  return Boolean(message&&!message.is_user&&typeof message.mes==='string'&&
+    /[^\s\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(message.mes));
+}
 export function messageFingerprint(message){
-  return externallyHidden(message)||isArchivePreamble(message)?'':sourceMessageFingerprint(message);
+  return !hasStoryBody(message)||externallyHidden(message)||isArchivePreamble(message)?'':sourceMessageFingerprint(message);
 }
 // Only a verified archive preamble or a host receipt containing the archive
 // invocation connects the turn across an auxiliary row. Never hide the row itself.
-function isArchiveTurnAuxiliary(message){
-  if(isArchivePreamble(message))return true;
+function isArchiveReceipt(message){
   const invocations=message?.extra?.tool_invocations;
   return Boolean(message?.is_system&&!message.is_user&&Array.isArray(invocations)&&
     invocations.some(row=>row?.name==='story_memory_lookup'));
 }
-function floorUserIndices(chat,index,includeHidden=false){
+function isArchiveTurnAuxiliary(message){
+  return isArchivePreamble(message)||isArchiveReceipt(message);
+}
+// ST retains empty AI rows when reasoning is present. A following lookup
+// receipt proves the intermediate phase even without the live preamble marker.
+// Never bridge arbitrary standalone blank replies or externally hidden rows.
+function isBlankArchivePreamble(chat,index){
+  const row=chat?.[index];
+  return Boolean(row&&!row.is_user&&!externallyHidden(row)&&!row.extra?.tool_invocations&&
+    (row.mes==null||typeof row.mes==='string')&&!hasStoryBody(row)&&isArchiveReceipt(chat[index+1]));
+}
+function floorUserIndices(chat,index,includeHidden=false,bridgeBlank=true){
   const indices=[];
   for(let j=index-1;j>=0;j--){
     const m=chat?.[j];
-    if(isArchiveTurnAuxiliary(m))continue;
+    if(isArchiveTurnAuxiliary(m)||(bridgeBlank&&isBlankArchivePreamble(chat,j)))continue;
     if(!m?.is_user||(!includeHidden&&externallyHidden(m)))break;
     indices.push(j);
   }
@@ -132,13 +148,20 @@ const fingerprintInputs=(chat,indices)=>hashText(indices.map(i=>String(chat[i].m
 export function userFingerprint(chat,index){
   return fingerprintInputs(chat,floorUserIndices(chat,index));
 }
+// A completed summary made before blank-preamble pairing covered only
+// legacy inputs. Retain it without hiding newly paired user inputs.
+function legacyFloorInputs(record,chat,index){
+  if(!record?.userFingerprint)return null;
+  const current=floorUserIndices(chat,index);
+  const legacy=floorUserIndices(chat,index,false,false);
+  return current.length!==legacy.length&&record.userFingerprint===fingerprintInputs(chat,legacy)?legacy:null;
+}
 export function leafValid(memory,chat,index){
   const leaf=memory.leaves?.[index],fingerprint=messageFingerprint(chat?.[index]);
   if(!leaf||!fingerprint||leaf.fingerprint!==fingerprint)return false;
-  // An old record without an input fingerprint cannot prove it did not use
-  // an externally hidden input from the same turn.
-  return leaf.userFingerprint?leaf.userFingerprint===userFingerprint(chat,index):
-    !floorUserIndices(chat,index,true).some(i=>externallyHidden(chat[i]));
+  const hiddenInput=floorUserIndices(chat,index,true).some(i=>externallyHidden(chat[i]));
+  return leaf.userFingerprint?leaf.userFingerprint===userFingerprint(chat,index)||
+    (!hiddenInput&&legacyFloorInputs(leaf,chat,index)!==null):!hiddenInput;
 }
 /** Null means stale; otherwise the exact hidden rows that contributed to a stored record.
  * Only use this for retaining local records, not as eligibility for any model request.
@@ -147,20 +170,27 @@ function storedFloorSource(record,chat,index){
   const message=chat?.[index];
   if(!record?.fingerprint||record.fingerprint!==sourceMessageFingerprint(message)||isArchivePreamble(message))return null;
   const hidden=externallyHidden(message)?[index]:[];
-  const visibleInputs=floorUserIndices(chat,index);
-  if(record.userFingerprint&&record.userFingerprint===fingerprintInputs(chat,visibleInputs))return hidden;
-  const allInputs=floorUserIndices(chat,index,true);
-  const hiddenInputs=allInputs.filter(i=>externallyHidden(chat[i]));
-  if(!record.userFingerprint)return hiddenInputs.concat(hidden);
-  // A saved summary might predate an earlier hide boundary. Its source can
-  // only have been a suffix of these consecutive inputs, not an arbitrary subset.
-  if(!hiddenInputs.length)return null;
-  const firstHiddenEnd=allInputs.length-visibleInputs.length;
-  for(let start=0;start<firstHiddenEnd;start++){
-    if(fingerprintInputs(chat,allInputs.slice(start))===record.userFingerprint)
-      return hiddenInputs.filter(i=>i>=allInputs[start]).concat(hidden);
-  }
-  return null;
+  const matchInputs=bridgeBlank=>{
+    const visibleInputs=floorUserIndices(chat,index,false,bridgeBlank);
+    if(record.userFingerprint&&record.userFingerprint===fingerprintInputs(chat,visibleInputs))return hidden;
+    const allInputs=floorUserIndices(chat,index,true,bridgeBlank);
+    const hiddenInputs=allInputs.filter(i=>externallyHidden(chat[i]));
+    if(!record.userFingerprint)return hiddenInputs.concat(hidden);
+    // A saved summary can only have used a suffix of the consecutive inputs.
+    if(!hiddenInputs.length)return null;
+    const firstHiddenEnd=allInputs.length-visibleInputs.length;
+    for(let start=0;start<firstHiddenEnd;start++){
+      if(fingerprintInputs(chat,allInputs.slice(start))===record.userFingerprint)
+        return hiddenInputs.filter(i=>i>=allInputs[start]).concat(hidden);
+    }
+    return null;
+  };
+  const current=matchInputs(true);
+  if(current!==null)return current;
+  const legacy=matchInputs(false);
+  if(legacy===null)return null;
+  // Preserve old records locally without changing their saved fingerprints.
+  return [...new Set([...legacy,...floorUserIndices(chat,index,true).filter(i=>externallyHidden(chat[i]))])];
 }
 export function hasHiddenSummarySource(memory,chat,index){
   return Boolean(storedFloorSource(memory.leaves?.[index],chat,index)?.length);
@@ -168,8 +198,9 @@ export function hasHiddenSummarySource(memory,chat,index){
 /** Return a task only while its saved source still matches the current chat. */
 export function taskForFloor(memory,chat,index){
   const task=memory.tasks?.[index];
-  if(!task)return null;
-  if(task.fingerprint&&task.fingerprint!==messageFingerprint(chat?.[index]))return null;
+  const fingerprint=messageFingerprint(chat?.[index]);
+  if(!task||!fingerprint)return null;
+  if(task.fingerprint&&task.fingerprint!==fingerprint)return null;
   if(task.userFingerprint&&task.userFingerprint!==userFingerprint(chat,index))return null;
   return task;
 }
@@ -583,6 +614,8 @@ export function storedSummaryView(memory,chat){
   const timeline=[],validFloors=new Set(),excludedFloors=new Map(),excludedChapters=new Map();
   const floors=Object.keys(memory.leaves||{}).map(Number).filter(Number.isSafeInteger).sort((a,b)=>a-b);
   for(const index of floors){
+    // Keep legacy empty-source records on disk, not in the floor view.
+    if(!hasStoryBody(chat[index]))continue;
     const leaf=memory.leaves[index],hidden=storedFloorSource(leaf,chat,index);
     if(hidden===null)continue;
     timeline.push(leaf);validFloors.add(index);
@@ -1978,7 +2011,7 @@ export function hideReadyIndices(memory,chat,settings,coverage=null){
   for(let index=0;index<cutoff;index++){
     const message=chat[index];
     if(!messageFingerprint(message)||(!mayAutoHide(message)&&!pluginHidden(message)))continue;
-    const inputs=floorUserIndices(chat,index);
+    const inputs=legacyFloorInputs(memory.leaves?.[index],chat,index)??floorUserIndices(chat,index);
     if(!hasHideCoverage(memory,chat,index,coverage,inputs))continue;
     if(mayAutoHide(message))result.add(index);
     for(const i of inputs)if(mayAutoHide(chat[i]))result.add(i);
@@ -1992,7 +2025,7 @@ export function staleHiddenIndices(memory,chat,coverage=null,settings=null){
   const keepHidden=new Set();
   for(let index=0;index<cutoff;index++){
     if(chat[index]?.is_user||!pluginHidden(chat[index]))continue;
-    const inputs=floorUserIndices(chat,index);
+    const inputs=legacyFloorInputs(memory.leaves?.[index],chat,index)??floorUserIndices(chat,index);
     if(!hasHideCoverage(memory,chat,index,coverage,inputs))continue;
     keepHidden.add(index);
     for(const i of inputs)if(pluginHidden(chat[i]))keepHidden.add(i);
